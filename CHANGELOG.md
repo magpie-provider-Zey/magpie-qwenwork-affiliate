@@ -1,5 +1,62 @@
 # 更新记录
 
+## 本地打磨第六轮复核修复 — 2026-12-18
+
+改了什么：
+- `src/model-normalize.mjs`：`composeModelTag` 所有截断分支改为按 code point 处理，不再切出孤立代理（emoji 安全）；新增 `availabilityOf` 拆分可用/不可用条目；`isModelAvailable` 对 `plans` / `allowed_plans` 白名单在 plan 未知时也保守判不可用（与 `required_plan` 一致）。
+- `src/intl-maas.mjs`：`parseChatModes` 额外输出 `availableKeys` / `disabledKeys` / `fallback`，缓存快照保存这些字段；目录过滤为空回退显示完整目录时仍保留显式禁用/不可用 key 集合。
+- `index.mjs`：记录账号可用性快照；loader 在目录过滤为空回退时对已知显式禁用 key 返回本地 400（`model_not_found`），不送 MaaS 也不回落网关；非流式 `rewriteServedModelResponse` 传入 `firstByteTimeoutMs` / `idleTimeoutMs` 并受超时约束。
+- `src/intl-echo.mjs`：非流式 JSON 响应体读取与缺 `content-type` 的 200 嗅探都受首包/空闲超时约束。
+- 测试：`intl-maas` 新增 emoji code point 截断、`plans` / `allowed_plans` 未知 plan、回退禁用元数据用例；`intl-echo` 新增非流式 JSON body 挂起超时与 JSON/SSE `usage` 逐字段保持不变用例；`intl-loader` 新增非流式缺 `content-type` 嗅探超时、整链路 `usage` 保持不变、回退时显式禁用 key 本地 400 用例。测试数 92 → 98。
+
+怎么验证：
+- `npm test`（`node scripts/test-guard.mjs`）：98 pass / 0 fail / exit 0。
+- `npm run check`（`node scripts/check.mjs`）：48 通过 / 0 警告 / 0 失败，exit 0。
+
+未验证：
+- 未重启宿主、未执行 `magpie plugin off/on`、未联网请求真实账号接口；回退禁用 key 的本地 400 与真实账号目录可用性字段仍是离线 mock 推定，未实测。
+
+## 本地打磨第五轮复核修复 — 2026-12-18
+
+改了什么：
+- `index.mjs`：`provider.models` 实时 `chat-modes` 合并读取并合并已有 `provider.models[id].tag`（以及网关目录/旧配置 tag 与目录 `tag`），不再只写 `modeTag`；网关目录失败落入 fallback 且 base 已有同 id 时不再 `continue` 跳过，刷新 `limit.context` / `limit.output` / `tag` 并保留原模型其它字段。`provider.models` 成功拿到目录（含空目录）后总是记录账号快照；`knownKeysFor` 区分无快照（返回 `null`，放行首次请求）与目录成功但无 MaaS key（空 Set，拦截陈旧/禁用 key）。
+- `src/vendor/qoder.mjs`：`config` 钩子把 `qwenwork-intl` 旧持久化 key `deepseek-flash` 迁到公开 id `deepseek-v4.1-flash-1017`，使用公开显示名并写入 `apiId` / 更新 `api.id`；同时按归一规则刷新旧条目的 `limit` / `tag`。
+- `src/model-normalize.mjs` / `src/intl-maas.mjs`：未知上下文（0 / 缺失）省略 `limit.context`，不写 0；静态已知真实值照常保留并写 K tag（如 131072 → `131K`）。可用性检查新增 `presentation.visible === false`、`is_visible` / `isVisible`、`hasAccess` / `hasPermission`，布尔值字符串与字段名大小写稳健；`required_plan` 拿不到 plan 时保守判不可用；`planNameOf` 支持 plan 对象取 `name`，`parseChatModes` 与账号套餐都使用它，缓存透传解析出的 plan。`isMaasChatModel` 对 `Set` / 数组做成员校验（空集合会拦截），`null` / `undefined` 才放行。
+- `src/intl-echo.mjs`：缺 `content-type` 的 200 嗅探读取改为受 `firstByteTimeoutMs` / `idleTimeoutMs` 约束的分块读取，超时抛 `TimeoutError`（不无限等待 `clone().text()`，取消不阻塞）；嗅探改写后补正确 `content-type`（`application/json` 或 `text/event-stream`），已有 JSON/SSE 改写响应也校正 content-type。
+- `.github/workflows/release.yml`：参照同级 `magpie-officeace` / `magpie-workbuddy` 并适配本包与 `scripts/check.mjs`：tag/版本/祖先校验、`scripts/check.mjs`、有 `tests/` 才跑 `npm test`（`tests/` 被 `.gitignore` 有意忽略时明确跳过并打印原因）、`npm pack --dry-run`、CHANGELOG 抽 Release 正文、`NPM_TOKEN` 门禁与 `npm view` 版本已存在跳过守卫。
+- 测试：`intl-maas` 更新未知上下文 / 空集合 / `required_plan` 断言并新增 131072→`131K`、静态未知上下文、可用性字段、plan 对象用例；`intl-echo` 新增缺 content-type 嗅探超时与 content-type 断言；`intl-loader` 新增 tag 合并（实时目录与 fallback）、持久化 key 迁移、空目录快照拦截、缺 content-type 超时用例；`checkin` 同步未知上下文省略断言。测试数 86 → 92。
+- 文档：`README.md`、`docs/protocol.md`、`docs/verification.md`、CHANGELOG 同步未知上下文、静态已知值、可用性字段、嗅探超时与 `release.yml` 状态。
+
+怎么验证：
+- `npm test`（`node scripts/test-guard.mjs`）：92 pass / 0 fail / exit 0。
+- `npm run check`（`node scripts/check.mjs`）：48 通过 / 0 警告 / 0 失败，exit 0。
+- `node scripts/check-error-codes.mjs .`：扫描 44 文件，失败 0，exit 0；`node scripts/check-ua.mjs .`：失败 0，exit 0；`node scripts/privacy-scan.mjs`：PASS 0 处。
+
+未验证：
+- 未重启宿主、未执行 `magpie plugin off/on`、未联网请求真实账号接口；真实账号的 `presentation` / `required_plan` / `hasAccess` 等字段与真实网关目录 `tag` 仍是离线 mock 推定，未实测。
+- CI 的 `release.yml` 未在 GitHub 实跑；本机只验证 `scripts/check.mjs` 静态断言与 YAML 文本。
+
+## 本地打磨第五轮（上下文/tag 归一、账号可用性过滤、回显补强）— 2026-12-18
+
+改了什么：
+- 新增 `src/model-normalize.mjs`：`limit.context` / 模型 tag / `limit.output` / 账号可用性 / 显示名统一归一。真实上下文 >= 1,000,000 写 `1,000,000`（前端 `ctxShort` 显示 `1M`，不写 1,048,576 变 `1.0M`）；< 1,000,000 保留真实值并写 `Math.round(context/1000)+"K"` tag（如 `900K`、`500K`）；已有非上下文 tag 合并为 `500K · 原tag`（≤16 字），满 1M 清上下文 tag 但保留原 tag；输出上限只在 `max_output_tokens` / `max_tokens` 有正值时写 `limit.output`。
+- `src/vendor/qoder.mjs`：`runtimeModel` / `configModel` 应用上述归一；`modelInfo` 读取 `context_length` / `max_output_tokens` / `tag`；`modelInfos` 对 `listAllModels` 目录也按 `enable` / `visible` / `available` / `allowed` / `disabled` / `status` 等过滤，过滤结果为空才回退完整目录；`config` 钩子刷新旧 `was.models` 的 `limit.context` / `tag` / 显示名；`provider.models` 透传 output / tag；`_internal` 导出 `configModel` / `modelInfos`。
+- `src/intl-maas.mjs`：`modeContext` 改为 `context_config` / `available_context_windows` 最大窗口优先，`max_input_tokens` 最后回落；新增 `modeOutput` / `modeTag` / `availableModes`；`parseChatModes` 做可用性过滤与空结果回退，支持 payload / 参数套餐字段；`createChatModesCache` 透传 `plan`。
+- `index.mjs`：`provider.models` 合并 chat-modes 前再做可用性过滤并透传 `output` / `tag`；`aliasesFor` 读取 last-good 缓存并补充静态显示名；`loader` 用最近账号目录的 MaaS key 集合调用 `isMaasChatModel(model, knownKeys)`，陈旧/禁用 key 直接 404 `model_not_found`；网关回落分支使用当前账号 key 的别名表并对所有响应做回显归一。
+- `src/intl-model-ids.mjs` / `src/intl-echo.mjs`：映射模型增加静态等价显示名（如 `DeepSeek-V4.1-Flash`）与 `publicAliasesOf`；`echoModelFor` 支持忽略大小写/标点的等价归一与 QwenWork 逻辑档别名；`rewriteServedModelResponse` 对缺 `content-type` 的 200 响应先 clone 嗅探 JSON/SSE 再改写（非 JSON/SSE 原样返回）。
+- 显示名：`qwork-advanced` / `qwork-auto` / `qwork-ultimate` 与国内 `flash` / `pro` / `qwen3.8-max-preview` 的显示名改为字母数字串包含公开 id（`Pro · qwork-advanced`、`Standard｜Qwen3.8-Flash · qwork-auto`、`Flagship · qwork-ultimate`、`标准 · Flash`、`高级 · Pro`、`Qwen3.8-Max Preview`），同 provider 不重名。
+- `package.json`：`files` 加入 `assets`，README 顶部 logo 路径 `assets/icon.png` 随包发布。
+- 测试：`intl-maas` 更新 `modeContext` 断言并新增归一/可用性/显示名测试；`intl-echo` 新增无快照静态别名与缺 content-type 测试；`intl-loader` 新增上下文/tag/output、可用性过滤与回退、陈旧 key 404、首次请求回显、网关回落 `qwork-*` 回显测试；`checkin` 新增国内 `config` 刷新测试。测试数 74 → 86。
+- 文档：README、`docs/protocol.md` §7/§8、`docs/verification.md`、CHANGELOG 同步 13 条目录、上下文/tag、可用性过滤与回显规则。
+
+怎么验证：
+- `npm test`（`node scripts/test-guard.mjs`）：86 pass / 0 fail / exit 0。
+- `node scripts/check-error-codes.mjs .`：扫描 44 文件，失败 0。
+- `node scripts/check-ua.mjs .`：失败 0 / 警告 0。
+
+未验证：
+- 未重启宿主、未执行 `magpie plugin off/on`、未发真实请求；真机目录 13 条的 `limit.context` / tag 与真实账号可用性字段未实测，仅有离线 mock 与只读缓存对照。
+
 ## 本地打磨第四轮（回显归一修复）— 2026-12-17
 
 **宿主按 `api.id` 请求时，响应 JSON/SSE 的 model 归一为公开 id**

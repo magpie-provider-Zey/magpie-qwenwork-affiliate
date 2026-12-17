@@ -8,6 +8,8 @@ export const INTL_PUBLIC_MODEL_IDS = Object.freeze({
   "deepseek-flash": Object.freeze({
     publicId: "deepseek-v4.1-flash-1017",
     name: "DeepSeek V4.1 Flash 1017",
+    // 目录/上游可能回声的等价显示名（即使 chat-modes 快照还没拿到也能归一）
+    aliases: Object.freeze(["DeepSeek-V4.1-Flash", "DeepSeek V4.1 Flash", "DeepSeek Flash"]),
   }),
 })
 
@@ -35,6 +37,15 @@ export function publicDisplayNameOf(model) {
   const bare = stripIntlPrefix(model)
   const upstream = upstreamModelIdOf(bare)
   return INTL_PUBLIC_MODEL_IDS[upstream]?.name ?? ""
+}
+
+// 映射模型已知的等价显示名（静态兜底，不依赖 provider.models 先执行）。
+export function publicAliasesOf(model) {
+  const bare = stripIntlPrefix(model)
+  const upstream = upstreamModelIdOf(bare)
+  const entry = INTL_PUBLIC_MODEL_IDS[upstream]
+  if (!entry) return []
+  return [...new Set([entry.name, ...(entry.aliases ?? [])].filter(Boolean))]
 }
 
 // 宿主传给 loader 的模型名可能是公开 id、旧别名或上游 api.id（如 deepseek-flash）；

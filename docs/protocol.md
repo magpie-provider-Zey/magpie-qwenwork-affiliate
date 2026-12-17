@@ -184,7 +184,7 @@ Native OAuth 已验证：discovery 为 `https://qwenwork.cn/.well-known/openid-c
 | 目录 | 内容 | 可否直接聊天 |
 |---|---|---|
 | `GET /algo/api/v2/model/list?Encode=1`（scene=`qwork`） | 3 条：`qwork-advanced / qwork-auto / qwork-ultimate` | ✅ 是聊天接口认可的 `model` |
-| `GET /api/desktop/chat-modes` | 11 条，含 `deepseek-flash`（DeepSeek-V4.1-Flash）、`glm-5.3`、`kimi-k3.1-pro` 等 | ❌ 当 `model` 发出去一律 400 `model_not_found` |
+| `GET /api/desktop/chat-modes` | 11 条（2026-12-18 实机目录合计 13 条：3 个 `qwork-*` + 10 个 chat-modes 模型，见 §8），含 `deepseek-flash`（DeepSeek-V4.1-Flash）、`glm-5.3`、`kimi-k3.1-pro` 等 | ❌ 当 `model` 发出去一律 400 `model_not_found` |
 
 `chat-modes` 是桌面客户端模型选择器自己的目录；把它的 `key` 直接当 `model` 发到 `gateway.qwenwork.ai/chat/completions`，实测全部返回 `unknown or disabled model`。附加 `chat_mode` 字段也会被忽略（响应 `model` 仍是 `qwork-auto` 的显示名），说明真正承载 mode 的字段尚未定位。
 
@@ -199,7 +199,7 @@ Native OAuth 已验证：discovery 为 `https://qwenwork.cn/.well-known/openid-c
 | 策略 | 判定 | 上游 | 可用模型 |
 |---|---|---|---|
 | `qoder-cli` | `harness=qoder-cli` | `gateway.qwenwork.ai` | 只有 `qwork-advanced / qwork-auto / qwork-ultimate` |
-| `opencode`（`oc`） | 其余 harness | 会话凭据里回传的 `base_url` | chat-modes 里的 11 个真实模型 |
+| `opencode`（`oc`） | 其余 harness | 会话凭据里回传的 `base_url` | chat-modes 里的真实模型（实机目录合计 13 条：3 个 `qwork-*` + 10 个 chat-modes 模型） |
 
 MaaS 两步走：
 
@@ -220,6 +220,9 @@ POST <base_url>/v1/chat/completions
 
 - `model` 用 chat-modes 的 key 原样发送；直发网关会 `400 model_not_found`，因为网关只认三个逻辑档。
 - 宿主模型表只暴露干净公开 id（2026-12-17 起）：`deepseek-flash` → `deepseek-v4.1-flash-1017`（显示名 `DeepSeek V4.1 Flash 1017`）；上游 chat-modes / MaaS 仍用 `deepseek-flash`，模型记录里保留 `apiId` / `api.id`。旧 id `deepseek-flash` 继续作为请求别名；MaaS 请求体与网关回落都先把新/旧公开 id 映射回上游 key，回显/SSE 再把上游回声与目录显示名回写为请求公开 id。宿主把模型记录 `api.id`（如 `deepseek-flash`）当 `body.model` 传入时，响应 JSON/SSE 的 `model` 也归一为公开 id `deepseek-v4.1-flash-1017`（`requestedModelIdFor`），真实换模型透传。
+- 上下文与 tag（2026-12-18 起）：`context_config`（或 `available_context_windows`）的最大窗口优先于 `max_input_tokens`；真实上下文 >= 1,000,000 统一写 `limit.context = 1,000,000`（前端 `ctxShort` 显示 `1M`，不写 1,048,576 以免渲染成 `1.0M`），不写 K tag；< 1,000,000 保留真实 `limit.context` 并写模型 tag `Math.round(context/1000)+"K"`（如 `900K`、`500K`、`400K`、`259K`）。未知上下文省略 `limit.context`，不写 0；静态已知真实值可用（如 131072 → `limit.context = 131072` + tag `131K`）。已有非上下文 tag 合并为 `500K · 原tag`（≤16 字）；满 1M 时清掉上下文 K tag 但保留原 tag。实时 `chat-modes` 合并读取并合并已有 `provider.models[id].tag`，网关列表失败落入 fallback 且 base 已有同 id 时刷新 `limit` / `tag`。`limit.output` 只在上游 `max_output_tokens` / `max_tokens` 有正值时写入。
+- 可用性过滤（2026-12-18 起）：`modelInfos` 与 `parseChatModes` 对 `enable:false` / `visible:false` / `presentation.visible:false` / `is_visible` / `isVisible` / `available:false` / `allowed:false` / `hasAccess:false` / `hasPermission:false` / `disabled:true` / `status=disabled` 等明确不可用条目先过滤（布尔值与字段名大小写稳健；带套餐白名单（`plans` / `allowed_plans`）或 `required_plan` 时按当前账号套餐校验，两者拿不到 plan 时都保守判不可用，plan 对象取 `name`），过滤结果为空才回退完整目录；回退时已知显式禁用 key 仍本地 400（`model_not_found`）拦截；`loader` 把最近一次账号目录的可用 MaaS key 集合与禁用集合分开传给判定，陈旧/禁用 key 直接拦截，不送 MaaS 也不回落网关；目录成功但无 MaaS key（空集合）同样拦截，无快照首次请求放行。`config` 钩子把旧持久化 key `deepseek-flash` 迁到公开 id `deepseek-v4.1-flash-1017` 并使用公开显示名。
+- 回显（2026-12-18 复核）：静态已知显示名（如 `DeepSeek-V4.1-Flash`、`Pro`、`Standard｜Qwen3.8-Flash`）与等价 id 按忽略大小写/标点归一，不依赖 `provider.models` 先执行；网关回落分支用当前账号 key 的别名表；200 响应缺 `content-type` 时嗅探为 JSON/SSE 后同样改写，嗅探受 `firstByteTimeoutMs` / `idleTimeoutMs` 约束（不无限等 `clone().text()`），改写响应补正确 `content-type`（`application/json` 或 `text/event-stream`）。宿主按响应 `model` 记录 `usage.served`，与请求的公开 id 一致。
 - `base_url` 由签发响应决定，不要写死 `maas.xiaoluozi.cn`（那是客户端的 `ENGINE_MAAS_BASE_URL` 兜底默认值，实测 401）。
 - 凭据 TTL 2 小时，客户端提前 10 分钟续期；`session_id` 必须回填一致，否则客户端会判为不一致。
 - harness 为 `oc` 的条目才有这几步；`qoder-cli` 条目走原网关签名通道。

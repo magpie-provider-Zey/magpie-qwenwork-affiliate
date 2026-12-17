@@ -30,6 +30,7 @@
     "SCORING.md",
     "CONTRIBUTING.md",
     "icon.png",
+    "assets",
     "docs",
     "src/vendor/LICENSE-CLIProxyAPI"
   ],

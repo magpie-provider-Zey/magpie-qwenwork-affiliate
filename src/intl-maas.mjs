@@ -16,6 +16,7 @@ import { QWENWORK_APP } from "./vendor/qoder.mjs"
 import { classifyUpstreamError } from "./intl-errors.mjs"
 import { redactText, truncateRedacted } from "./redact.mjs"
 import { stripIntlPrefix, upstreamModelIdOf } from "./intl-model-ids.mjs"
+import { availabilityOf, filterAvailable, isModelAvailable, modelOutputOf, planNameOf } from "./model-normalize.mjs"
 
 export const MAAS_MINT_PATH = "/api/desktop-sessions"
 export const MAAS_CHAT_PATH = "/v1/chat/completions"
@@ -74,19 +75,58 @@ export function modeDisplayName(mode) {
   return String(first ?? modeKey(mode)).trim()
 }
 
+// 上下文窗口：与 vendor windowsOf 同语义——context_config（或 available_context_windows）
+// 的最大合法窗口才是真实上下文；max_input_tokens（如 180K）只是默认请求上限，最后才回落。
 export function modeContext(mode) {
-  const direct = Number(mode?.max_input_tokens)
-  if (Number.isFinite(direct) && direct > 0) return direct
+  const positive = (value) => {
+    const n = Number(value)
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+  }
   const cfg = mode?.context_config ?? mode?.contextConfig
-  if (cfg && typeof cfg === "object") {
-    let best = 0
+  let best = 0
+  if (cfg && typeof cfg === "object" && !Array.isArray(cfg)) {
     for (const entry of Object.values(cfg)) {
-      const n = Number(entry?.token_count)
-      if (Number.isFinite(n) && n > best) best = n
+      const n = positive(entry?.token_count)
+      if (n > best) best = n
     }
-    if (best) return best
+  }
+  if (!best) {
+    const list = mode?.available_context_windows ?? mode?.availableContextWindows
+    if (Array.isArray(list)) {
+      for (const value of list) {
+        const n = positive(value)
+        if (n > best) best = n
+      }
+    }
+  }
+  if (best) return best
+  for (const key of ["context_length", "contextLength", "max_input_tokens", "maxInputTokens"]) {
+    const direct = positive(mode?.[key])
+    if (direct) return direct
   }
   return 0
+}
+
+// 输出上限：只读上游真实字段，有正值才返回，不猜。
+export function modeOutput(mode) {
+  return modelOutputOf(mode)
+}
+
+// 模型自带的非上下文 tag（若上游返回），交给 runtimeModel 与上下文 K 值合并。
+export function modeTag(mode) {
+  for (const key of ["tag", "tag_text", "tagText", "badge"]) {
+    const value = mode?.[key]
+    if (typeof value === "string" && value.trim()) return value.trim()
+  }
+  return ""
+}
+
+export function isModeAvailable(mode, options = {}) {
+  return isModelAvailable(mode, options)
+}
+
+export function availableModes(modes, { plan = "" } = {}) {
+  return filterAvailable(modes, { plan })
 }
 
 function stringList(value) {
@@ -259,39 +299,51 @@ export function createMaasCache({ clock = () => Date.now(), slackMs = 10 * 60_00
 // ---- chat-modes 目录 -----------------------------------------------------------
 
 // 容错 schema_version：缺失或变更都不拒绝，按 key 去重，未知字段原样保留在入口对象上。
-export function parseChatModes(payload) {
+// 账号可用性：enable:false / visible:false / available:false / allowed:false / disabled 等
+// 明确不可用条目先过滤；过滤结果为空时回退完整目录（不让列表变空）。
+export function parseChatModes(payload, { plan = "" } = {}) {
   let catalog = null
   let schemaVersion = null
+  let payloadPlan = ""
   if (Array.isArray(payload)) {
     catalog = payload
   } else if (payload && typeof payload === "object") {
     schemaVersion = payload.schema_version ?? payload.schemaVersion ?? null
+    payloadPlan = planNameOf(payload.plan ?? payload.plan_name ?? payload.planName ?? payload.account_plan ?? payload.accountPlan ?? payload?.data?.plan ?? payload?.data?.plan_name ?? payload?.data?.planName)
     if (Array.isArray(payload.catalog)) catalog = payload.catalog
     else if (Array.isArray(payload.modes)) catalog = payload.modes
     else if (Array.isArray(payload.data)) catalog = payload.data
     else if (payload.data && Array.isArray(payload.data.catalog)) catalog = payload.data.catalog
     else if (payload.data && Array.isArray(payload.data.modes)) catalog = payload.data.modes
   }
+  const effectivePlan = planNameOf(plan) || payloadPlan
   const list = Array.isArray(catalog) ? catalog : []
-  const seen = new Set()
-  const modes = []
+  const byKey = new Map()
   const duplicates = []
   for (const entry of list) {
     if (!entry || typeof entry !== "object") continue
     const key = modeKey(entry)
     if (!key) continue
-    if (entry.enable === false || entry.disabled === true) continue
-    if (seen.has(key)) {
+    if (byKey.has(key)) {
       duplicates.push(key)
+      // 同 key 的重复条目里优先保留可用的一条
+      if (!isModelAvailable(byKey.get(key), { plan: effectivePlan }) && isModelAvailable(entry, { plan: effectivePlan })) {
+        byKey.set(key, entry)
+      }
       continue
     }
-    seen.add(key)
-    modes.push(entry)
+    byKey.set(key, entry)
   }
-  return { modes, schemaVersion, rawCount: list.length, duplicates }
+  const valid = [...byKey.values()]
+  const { available, unavailable } = availabilityOf(valid, { plan: effectivePlan })
+  const modes = available.length ? available : valid
+  const availableKeys = [...new Set(available.map(modeKey).filter(Boolean))]
+  const disabledKeys = [...new Set(unavailable.map(modeKey).filter(Boolean))]
+  const fallback = available.length === 0 && valid.length > 0
+  return { modes, schemaVersion, rawCount: list.length, duplicates, plan: effectivePlan, availableKeys, disabledKeys, fallback }
 }
 
-export async function fetchChatModesCatalog({ accessToken, fetchImpl = fetch, timeoutMs = 15_000, signal } = {}) {
+export async function fetchChatModesCatalog({ accessToken, fetchImpl = fetch, timeoutMs = 15_000, signal, plan = "" } = {}) {
   const token = String(accessToken ?? "").trim()
   if (!token) return { modes: [], schemaVersion: null, rawCount: 0, duplicates: [] }
   const signals = signal ? [signal, AbortSignal.timeout(timeoutMs)] : [AbortSignal.timeout(timeoutMs)]
@@ -317,7 +369,7 @@ export async function fetchChatModesCatalog({ accessToken, fetchImpl = fetch, ti
     error.code = "upstream_error"
     throw error
   }
-  const parsed = parseChatModes(payload)
+  const parsed = parseChatModes(payload, { plan })
   return { ...parsed, fetchedAt: Date.now() }
 }
 
@@ -345,7 +397,7 @@ export function createChatModesCache({ ttlMs = CHAT_MODES_TTL_MS, clock = () => 
   }
 
   return {
-    async get(key, { accessToken, fetchImpl, timeoutMs, signal, force = false } = {}) {
+    async get(key, { accessToken, fetchImpl, timeoutMs, signal, force = false, plan = "" } = {}) {
       const id = String(key || authKeyOfToken(accessToken ?? ""))
       const now = clock()
       const hit = entries.get(id)
@@ -358,13 +410,17 @@ export function createChatModesCache({ ttlMs = CHAT_MODES_TTL_MS, clock = () => 
       const pending = inflight.get(id)
       if (pending) return pending
       const task = Promise.resolve()
-        .then(() => fetchModes({ accessToken, fetchImpl, timeoutMs, signal }))
+        .then(() => fetchModes({ accessToken, fetchImpl, timeoutMs, signal, plan }))
         .then((snapshot) => {
           const record = {
             modes: Array.isArray(snapshot?.modes) ? snapshot.modes : [],
             schemaVersion: snapshot?.schemaVersion ?? null,
             rawCount: snapshot?.rawCount ?? 0,
             duplicates: snapshot?.duplicates ?? [],
+            plan: snapshot?.plan ?? "",
+            availableKeys: Array.isArray(snapshot?.availableKeys) ? snapshot.availableKeys : null,
+            disabledKeys: Array.isArray(snapshot?.disabledKeys) ? snapshot.disabledKeys : [],
+            fallback: snapshot?.fallback === true,
             fetchedAt: snapshot?.fetchedAt ?? clock(),
           }
           remember(entries, id, record)
@@ -414,12 +470,14 @@ export function createChatModesCache({ ttlMs = CHAT_MODES_TTL_MS, clock = () => 
 // 哪些模型键要走 MaaS：网关只认 qwork-* 三个逻辑档，其余都是客户端目录里的真实模型。
 // 公开 id（如 deepseek-v4.1-flash-1017）与旧别名都先映射回上游 key（deepseek-flash）；
 // 传入 knownKeys（已确认的 chat-modes key 集合）时再校验成员，避免旧配置残留键被送去 MaaS。
+// knownKeys 为 null / undefined 表示还没有目录快照（放行首次请求）；空 Set / 空数组表示
+// 目录已成功读取但没有任何 MaaS key（拦截陈旧/禁用 key）。
 export function isMaasChatModel(model, knownKeys) {
   const bare = stripIntlPrefix(model)
   const id = upstreamModelIdOf(bare)
   if (!id || id.startsWith("qwork-")) return false
-  if (knownKeys instanceof Set && knownKeys.size > 0) return knownKeys.has(id)
-  if (Array.isArray(knownKeys) && knownKeys.length > 0) return knownKeys.includes(id)
+  if (knownKeys instanceof Set) return knownKeys.has(id)
+  if (Array.isArray(knownKeys)) return knownKeys.includes(id)
   return true
 }
 

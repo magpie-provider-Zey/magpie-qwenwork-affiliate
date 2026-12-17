@@ -41,7 +41,16 @@ import { STATUS_CODES } from "node:http"
 import { redactText, truncateRedacted } from "../redact.mjs"
 import { classifyUpstreamError } from "../intl-errors.mjs"
 import { echoModelFor } from "../intl-echo.mjs"
-import { upstreamModelIdOf } from "../intl-model-ids.mjs"
+import { isIntlMappedModel, publicDisplayNameOf, publicModelIdOf, upstreamModelIdOf } from "../intl-model-ids.mjs"
+import {
+  filterAvailable,
+  isModelAvailable,
+  isQwenWorkSite,
+  modelOutputOf,
+  normalizeModelLimit,
+  planOfAccount,
+  qwenworkModelName,
+} from "../model-normalize.mjs"
 import { homedir, hostname } from "node:os"
 import { join, resolve } from "node:path"
 import { domainToASCII } from "node:url"
@@ -932,12 +941,22 @@ function windowsOf(raw) {
 // that needs more than the default is sent a larger one (windowFor).
 function modelInfo(raw) {
   const { windows, defaultWindow } = windowsOf(raw)
+  let fallbackContext = 0
+  for (const key of ["context_length", "contextLength", "max_input_tokens", "maxInputTokens"]) {
+    const n = Number(raw?.[key])
+    if (Number.isFinite(n) && n > 0) {
+      fallbackContext = Math.floor(n)
+      break
+    }
+  }
   const m = {
     key: raw.key,
     source: raw.source ?? "",
     name: raw.display_name || raw.key,
     images: !!raw.is_vl,
-    context: windows.length ? windows[windows.length - 1] : raw.max_input_tokens || 0,
+    context: windows.length ? windows[windows.length - 1] : fallbackContext,
+    output: modelOutputOf(raw),
+    tag: typeof raw.tag === "string" ? raw.tag : "",
     windows,
     defaultWindow,
     thinks: !!raw.is_reasoning,
@@ -1010,14 +1029,18 @@ function freeView(entries) {
   return off
 }
 
-function modelInfos(listing, site) {
+function modelInfos(listing, site, { plan = "" } = {}) {
   if (site?.modelScene) {
-    return (Array.isArray(listing?.[site.modelScene]) ? listing[site.modelScene] : [])
-      .filter((m) => (site.listAllModels || m?.enable) && !["", "auto", "default"].includes(String(m.key ?? "").trim()))
-      .map(modelInfo)
+    const named = (Array.isArray(listing?.[site.modelScene]) ? listing[site.modelScene] : [])
+      .filter((m) => !["", "auto", "default"].includes(String(m?.key ?? "").trim()))
+    if (site.listAllModels) {
+      // 账号目录里被关闭 / 不可用 / 无权限的条目不再列出；只有过滤结果为空才回退完整目录。
+      return filterAvailable(named, { plan }).map(modelInfo)
+    }
+    return named.filter((m) => m?.enable && isModelAvailable(m, { plan })).map(modelInfo)
   }
   return sceneModels(listing)
-    .filter((m) => m?.enable && !["", "auto", "default"].includes(String(m.key ?? "").trim()))
+    .filter((m) => m?.enable && isModelAvailable(m, { plan }) && !["", "auto", "default"].includes(String(m?.key ?? "").trim()))
     .map(modelInfo)
 }
 
@@ -1042,11 +1065,14 @@ async function fetchListing(site, cred) {
   return JSON.parse(text)
 }
 
-function configModel(m) {
+function configModel(m, site) {
   const images = !!m.images
+  const { limit, tag } = normalizeModelLimit({ context: m.context, output: m.output, tag: m.tag })
+  const name = isQwenWorkSite(site) ? qwenworkModelName(m.id, m.name) : m.name
   return {
-    name: m.name,
-    limit: { context: m.context ?? 0, output: 0 },
+    name,
+    limit,
+    ...(tag ? { tag } : {}),
     // Said either way, image or no image. A kind left out is not "text only"
     // to magpie: it is "the vendor didn't say", and magpie then falls back to
     // models.dev's vote by bare model id — where a same-named model of
@@ -1068,17 +1094,20 @@ function runtimeModel(site, m) {
   // display a free badge; an unknown multiplier stays 0, not "free".
   const catalogPriceUnknown = site.catalogPriceUnknown === true
   const apiId = m.apiId ?? m.id
+  const { limit, tag } = normalizeModelLimit({ context: m.context, output: m.output, tag: m.tag })
+  const name = isQwenWorkSite(site) ? qwenworkModelName(m.id, m.name ?? m.id) : (m.name ?? m.id)
   return {
     id: m.id,
     providerID: site.id,
-    name: m.name ?? m.id,
+    name,
     ...(m.apiId !== undefined && m.apiId !== m.id ? { apiId: m.apiId } : {}),
     api: { id: apiId, url: site.api, npm: CHAT },
     status: "active",
     headers: {},
     options: {},
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-    limit: { context: m.context ?? 0, output: 0 },
+    limit,
+    ...(tag ? { tag } : {}),
     capabilities: {
       temperature: true,
       reasoning: !!m.efforts?.length,
@@ -3173,27 +3202,29 @@ function parseUsage(env) {
 // flagship falls back to: it serves the same scene but deploys no catalog
 // service (/algo/api/v2/model/list answers 503 there, signed and verified).
 const QWENWORK_MODELS = [
-  { id: "flash", name: "标准" },
-  { id: "pro", name: "高级" },
-  { id: "qwen3.8-max-preview", name: "Qwen3.8-Max" },
+  { id: "flash", name: "标准 · Flash" },
+  { id: "pro", name: "高级 · Pro" },
+  { id: "qwen3.8-max-preview", name: "Qwen3.8-Max Preview" },
 ]
 const QWORK_FALLBACK_LISTING = {
   // is_vl / is_reasoning / max_input_tokens are copied from the public
   // cloud's list, not checked against a flagship's own models
   qwork: [
-    { key: "flash", display_name: "标准", is_vl: false, is_reasoning: false, max_input_tokens: 131072 },
-    { key: "pro", display_name: "高级", is_vl: false, is_reasoning: false, max_input_tokens: 131072 },
-    { key: "qwen3.8-max-preview", display_name: "Qwen3.8-Max", is_vl: false, is_reasoning: false, max_input_tokens: 131072 },
+    { key: "flash", display_name: "标准 · Flash", is_vl: false, is_reasoning: false, max_input_tokens: 131072 },
+    { key: "pro", display_name: "高级 · Pro", is_vl: false, is_reasoning: false, max_input_tokens: 131072 },
+    { key: "qwen3.8-max-preview", display_name: "Qwen3.8-Max Preview", is_vl: false, is_reasoning: false, max_input_tokens: 131072 },
   ],
 }
 // qwenwork-intl's own static fallback: only the three logical tiers its gateway
 // serves (docs/protocol.md). It must not inherit the domestic QWENWORK_MODELS
 // (flash / pro / qwen3.8-max-preview), which the international gateway does
 // not serve; the live listing and chat-modes supply the real catalogue.
+// Display names keep each public id's alphanumerics so magpie's rawId() does
+// not print the id beside the name.
 const QWENWORK_INTL_MODELS = [
-  { id: "qwork-advanced", name: "Pro" },
-  { id: "qwork-auto", name: "Standard" },
-  { id: "qwork-ultimate", name: "Flagship" },
+  { id: "qwork-advanced", name: "Pro · qwork-advanced" },
+  { id: "qwork-auto", name: "Standard｜Qwen3.8-Flash · qwork-auto" },
+  { id: "qwork-ultimate", name: "Flagship · qwork-ultimate" },
 ]
 const QWENWORK_RSA_KEY = `-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDA8iMH5c02LilrsERw9t6Pv5Nc
@@ -3582,13 +3613,14 @@ const makePlugin = (site) => async ({ client }) => {
     if (!l || again) {
       const s = siteOf(site, cred)
       const listing = await fetchListing(s, cred)
+      const plan = planOfAccount(cred)
       const off = new Set()
       for (const m of s.modelScene ? (Array.isArray(listing?.[s.modelScene]) ? listing[s.modelScene] : []) : sceneModels(listing)) {
         const k = String(m?.key ?? "").trim()
         if (k) served.add(k)
-        if (k && !m.enable) off.add(k)
+        if (k && !isModelAvailable(m, { plan })) off.add(k)
       }
-      l = modelInfos(listing, s)
+      l = modelInfos(listing, s, { plan })
       // the keys this listing names and has off (ask tells a model off for
       // the credits apart by them)
       l.off = off
@@ -3861,8 +3893,15 @@ const makePlugin = (site) => async ({ client }) => {
     // 公开 id 清理后，网关回落路径也把新/旧公开 id 映射回上游 key 再查目录（仅 qwenwork-intl）。
     const catalogModel = site.id === "qwenwork-intl" ? upstreamModelIdOf(chat.model) : chat.model
     const listed = (ms) => ms.find((x) => x.key === catalogModel)
+    const locallyDisabled = (info) =>
+      isQwenWorkSite(site) && info?.config && !isModelAvailable(info.config, { plan: planOfAccount(cred) })
     try {
       m = listed(await models(cred)) ?? listed(await models(cred, true))
+      if (locallyDisabled(m)) {
+        // QwenWork 账号目录明确禁用/不可用（含全部不可用回退后仍列在表里的条目）：
+        // 本地 400，不轮换凭据、不调用网关。
+        return errorResponse({ status: 400, message: `unknown or disabled model "${chat.model}"` }, undefined, 'model_not_found')
+      }
       // A model Qoder serves that the account's listing leaves out, or has
       // off, on a job token Qoder no longer honours in full: the token is
       // renewed once (relogin, as for a refused chat) and the list asked
@@ -3883,6 +3922,9 @@ const makePlugin = (site) => async ({ client }) => {
         // left; a usage that can't be read says nothing, and the model goes
         // on to the renewal and the 400 below as before.
         if ((await models(cred)).off?.has(catalogModel)) {
+          if (isQwenWorkSite(site)) {
+            return errorResponse({ status: 400, message: `unknown or disabled model "${chat.model}"` }, undefined, 'model_not_found')
+          }
           const spent = await creditsSpent(getAuth)
           if (spent) {
             return errorResponse({
@@ -3897,6 +3939,9 @@ const makePlugin = (site) => async ({ client }) => {
         if (next) {
           cred = asked.cred = next
           m = listed(await models(cred, true))
+          if (locallyDisabled(m)) {
+            return errorResponse({ status: 400, message: `unknown or disabled model "${chat.model}"` }, undefined, 'model_not_found')
+          }
         }
       }
     } catch (e) {
@@ -4273,12 +4318,44 @@ const makePlugin = (site) => async ({ client }) => {
     async config(config) {
       config.provider ??= {}
       const was = config.provider[ID] ?? {}
+      const wasModels = was.models && typeof was.models === "object" && !Array.isArray(was.models) ? was.models : {}
+      const models = Object.fromEntries(site.models.map((m) => [m.id, configModel(m, site)]))
+      // 旧配置里的 limit.context / tag 也要按当前规则刷新（1M 归一、K tag、旧上下文 tag 清理）；
+      // qwenwork-intl 的旧 persisted key（deepseek-flash）迁到公开 id 并换公开显示名。
+      for (const [id, entry] of Object.entries(wasModels)) {
+        const intlMapped = site.id === "qwenwork-intl" && isIntlMappedModel(id)
+        const targetId = intlMapped ? publicModelIdOf(id) : id
+        if (intlMapped && targetId !== id && Object.prototype.hasOwnProperty.call(wasModels, targetId)) continue
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          models[targetId] = entry
+          continue
+        }
+        const { limit, tag } = normalizeModelLimit({
+          context: entry?.limit?.context ?? entry?.context ?? 0,
+          output: entry?.limit?.output ?? entry?.output ?? 0,
+          tag: entry?.tag,
+        })
+        const next = { ...entry, limit }
+        if (tag) next.tag = tag
+        else delete next.tag
+        if (intlMapped) {
+          const upstream = upstreamModelIdOf(id)
+          const display = publicDisplayNameOf(upstream) || qwenworkModelName(targetId, next.name) || next.name
+          next.id = targetId
+          next.apiId = upstream
+          if (next.api && typeof next.api === "object") next.api = { ...next.api, id: upstream }
+          if (display) next.name = display
+        } else if (isQwenWorkSite(site) && typeof next.name === "string" && next.name.trim()) {
+          next.name = qwenworkModelName(targetId, next.name)
+        }
+        models[targetId] = next
+      }
       config.provider[ID] = {
         name: site.name,
         npm: CHAT,
         api: site.api,
         ...was,
-        models: { ...Object.fromEntries(site.models.map((m) => [m.id, configModel(m)])), ...(was.models ?? {}) },
+        models,
       }
     },
     // the account's own list, as Qoder's client asks it
@@ -4323,7 +4400,7 @@ const makePlugin = (site) => async ({ client }) => {
           if (!ms.length) return provider.models
           const s = siteOf(site, cred)
           return Object.fromEntries(
-            ms.map((m) => [m.key, runtimeModel(s, { id: m.key, name: m.name, context: m.context, images: m.images, efforts: m.thinks ? m.efforts : [], free: m.free, rate: m.rate, rateWas: m.rateWas })]),
+            ms.map((m) => [m.key, runtimeModel(s, { id: m.key, name: m.name, context: m.context, output: m.output, tag: m.tag, images: m.images, efforts: m.thinks ? m.efforts : [], free: m.free, rate: m.rate, rateWas: m.rateWas })]),
           )
         } catch {
           return provider.models
@@ -4397,4 +4474,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { runtimeModel, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState }
+export const _internal = { runtimeModel, configModel, modelInfos, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState }

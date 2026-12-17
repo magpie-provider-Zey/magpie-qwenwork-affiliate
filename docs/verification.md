@@ -1,18 +1,18 @@
 # 验证记录
 
-更新时间：2026-12-17（Asia/Shanghai）。本页区分离线测试、公开接口和真实账号验收；历史 2026-11-21 的生产账号记录保留在下方并标为历史。
+更新时间：2026-12-18（Asia/Shanghai）。本页区分离线测试、公开接口和真实账号验收；历史 2026-11-21 的生产账号记录保留在下方并标为历史。
 
-## 1. 离线与静态门禁（2026-12-17 实测）
+## 1. 离线与静态门禁（2026-12-18 实测）
 
 | 项目 | 命令 | 结果 |
 |---|---|---|
-| 全量测试（含 0 测试守卫） | `npm test`（`node scripts/test-guard.mjs`） | 74 pass / 0 fail / exit 0（8 个测试文件；见下） |
+| 全量测试（含 0 测试守卫） | `npm test`（`node scripts/test-guard.mjs`） | 92 pass / 0 fail / exit 0（8 个测试文件；见下） |
 | 测试守卫负例 | 临时空目录运行 `node scripts/test-guard.mjs <empty>` | exit 1，拒绝空跑 |
-| 错误码词表 | `node scripts/check-error-codes.mjs .` | 扫描 43 文件，失败 0，exit 0 |
+| 错误码词表 | `node scripts/check-error-codes.mjs .` | 扫描 44 文件，失败 0，exit 0 |
 | User-Agent | `node scripts/check-ua.mjs .` | 失败 0 / 警告 0，exit 0 |
-| 合规 | `node scripts/check.mjs` | 通过 46 / 警告 0 / 失败 1（既有：缺 `.github/release.yml`），exit 1 |
+| 合规 | `node scripts/check.mjs`（或 `npm run check`） | 通过 48 / 警告 0 / 失败 0，exit 0（`.github/workflows/release.yml` 已补齐） |
 | 文档时效 | `node scripts/check-docs.mjs` | 失败 1（4 条既有失效链接指向不存在的 `tests/*.test.mjs`），exit 1，未作为通过依据 |
-| 隐私 | `node scripts/privacy-scan.mjs` | PASS，0 处（首行 git fatal 因非 git 目录） |
+| 隐私 | `node scripts/privacy-scan.mjs` | PASS，0 处 |
 
 测试文件：`tests/intl-maas.test.mjs`、`tests/intl-errors.test.mjs`、`tests/intl-echo.test.mjs`、`tests/intl-gate.test.mjs`、`tests/intl-loader.test.mjs`、`tests/checkin.test.mjs`、`tests/vendor-gateway.test.mjs`、`tests/static.test.mjs`。
 
@@ -27,6 +27,15 @@
 - 网关 `failure()` 403/429/404/5xx 语义 code 与中文提示、脱敏；网关回显走同一 `echoModelFor` 规则。
 - 公开模型 id 清理（2026-12-17 第三轮，离线 mock）：`qwenwork-intl` 目录只列 `deepseek-v4.1-flash-1017`（显示名 `DeepSeek V4.1 Flash 1017`，`apiId`/`api.id` 保留 `deepseek-flash`）；旧 id `deepseek-flash` 仍可作请求别名；MaaS 请求体与网关回落映射回 `deepseek-flash`；回显/SSE 对新 id、旧别名、目录显示名等价改写；`deepseek-v4.1-flash-1017` 未在运行中的宿主与真机请求验证（未验证）。
 - 回显归一（2026-12-17 第四轮，离线 mock）：宿主按模型记录 `api.id` 传 `deepseek-flash` 作 `body.model` 时，MaaS 非流式/SSE 与网关回落响应 `model` 归一为公开 id `deepseek-v4.1-flash-1017`，出站请求体保持 `deepseek-flash`；公开 id（裸写与 `qwenwork-intl/` 前缀）同样回显公开 id；真实换模型（`glm-5.3`、`kimi-k3.1-pro`）原样透传；运行中的 3425 宿主与真机请求未验证（未验证）。
+- 上下文/tag、可用性过滤与回显补强（2026-12-18 第五轮，离线 mock）：
+  - 1,048,576 → `limit.context = 1,000,000` 且无 K tag；900,000 / 500,000 / 400,000 / 259,000 / 116,000 / 40,000 保留真实上下文并写 `900K` / `500K` / `400K` / `259K` / `116K` / `40K` tag；已有非上下文 tag 合并为 `500K · 原tag` 且 ≤16 字；满 1M 时清掉上下文 K tag、保留原 tag。
+  - `context_config` 最大窗口优先于 `max_input_tokens`（修正旧断言）；`modeOutput` / `modelInfo` 读取 `max_output_tokens` / `max_tokens`，有正值才写 `limit.output`。
+  - `parseChatModes`、`modelInfos`、`provider.models` 按 `enable` / `visible` / `available` / `allowed` / `disabled` / `status` 等字段过滤；过滤结果为空时回退完整目录；`loader` 用 `isMaasChatModel(model, knownKeys)` 拒绝陈旧/禁用 key 并返回 404 `model_not_found`，不发 mint / 上游请求。
+  - 首次请求（未调用 `provider.models`）收到 `DeepSeek-V4.1-Flash` / `deepseek-flash` 回声仍归一为公开 id；200 响应缺 `content-type` 时嗅探 JSON/SSE 后改写；网关回落 `qwork-*` mock 列表 + SSE 回显请求 id。
+  - 显示名：`qwork-advanced` / `qwork-auto` / `qwork-ultimate` 与国内 `flash` / `pro` / `qwen3.8-max-preview` 显示名的字母数字串包含公开 id 且同供应商不重名；`config` 钩子刷新旧 `was.models` 的 `limit.context` / `tag` / 显示名。
+  - 本轮未重启宿主、未执行 `magpie plugin off/on`、未发真实请求；真机目录与回显复测未验证。
+  - 第五轮复核修复（2026-12-18，离线 mock）：`provider.models` 实时合并读取并合并已有 `provider.models[id].tag`，网关目录失败 fallback 且 base 已有同 id 时刷新 `limit`/`tag`；`config` 把旧持久化 key `deepseek-flash` 迁到 `deepseek-v4.1-flash-1017` 并用公开显示名；未知上下文省略 `limit.context`，静态已知值（如 131072 → `131K`）保留；可用性覆盖 `presentation.visible:false`、`is_visible`/`isVisible`、`hasAccess`/`hasPermission`、大小写稳健布尔，`required_plan` 无 plan 保守判不可用，`parseChatModes` plan 对象取 `name`；缺 `content-type` 的 200 嗅探受 `firstByteTimeoutMs`/`idleTimeoutMs` 约束并补正确 `content-type`；`knownKeysFor` 区分无快照（放行）与目录成功但 MaaS key 为空（空集合拦截）；补齐 `.github/workflows/release.yml` 后 `npm run check` 48 通过 / 0 失败。真机账号可用性字段与真实网关目录 tag 仍未验证。
+  - 第六轮复核修复（2026-12-18，离线 mock）：`composeModelTag` 全部截断分支按 code point（emoji 不切孤立代理）；`plans` / `allowed_plans` 白名单在 plan 未知时保守判不可用；`parseChatModes` 输出并缓存 `availableKeys` / `disabledKeys` / `fallback`，目录过滤为空回退显示完整目录时已知显式禁用 key 仍本地 400（`model_not_found`）拦截，不送 MaaS；非流式 JSON body 与缺 `content-type` 的 200 嗅探都传 `firstByteTimeoutMs` / `idleTimeoutMs` 并受超时约束；JSON/SSE `usage` 逐字段保持不变。`npm test` 98 pass / 0 fail；`npm run check` 48 通过 / 0 失败。真机目录与宿主未复测（未验证）。
 
 ## 2. 国际版真机探测（2026-12-17）
 

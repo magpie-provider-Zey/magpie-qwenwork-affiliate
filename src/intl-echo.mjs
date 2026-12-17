@@ -7,7 +7,8 @@
 //   · 可选首包/空闲超时：超时输出带 status 的 SSE 错误帧并关闭。
 // 参考 marvis-plugin/src/pipeline/echo-model.mjs 与 sse.mjs 的结构。
 
-import { equivalentModelIds } from "./intl-model-ids.mjs"
+import { equivalentModelIds, publicAliasesOf } from "./intl-model-ids.mjs"
+import { qwenworkModelAliases } from "./model-normalize.mjs"
 
 const encoder = new TextEncoder()
 
@@ -16,6 +17,8 @@ function bareIdOf(model) {
   const slash = s.indexOf("/")
   return slash > 0 ? s.slice(slash + 1) : s
 }
+
+const normId = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, "")
 
 /** 若 value 是 requestedModel 的等价回声则返回 requestedModel，否则 null（未知值透传）。 */
 export function echoModelFor(value, requestedModel, aliases = []) {
@@ -27,10 +30,29 @@ export function echoModelFor(value, requestedModel, aliases = []) {
   const bareRequested = bareIdOf(requested)
   if (v === bareRequested) return requested
   // 公开 id 与上游 key（旧别名）属于同一等价组：新 id 请求收到 deepseek-flash 回声时回写请求 id。
-  const equivalents = new Set(equivalentModelIds(bareRequested))
-  if (equivalents.has(bareIdOf(v)) || equivalents.has(v)) return requested
+  const equivalents = equivalentModelIds(bareRequested)
+  const known = new Set([requested, bareRequested, ...equivalents, ...publicAliasesOf(bareRequested)])
+  for (const id of [...equivalents, ...publicAliasesOf(bareRequested)]) {
+    for (const alias of qwenworkModelAliases(id)) known.add(alias)
+  }
   for (const alias of aliases) {
-    if (typeof alias === "string" && alias.trim() && alias.trim() === v) return requested
+    if (typeof alias === "string" && alias.trim()) known.add(alias.trim())
+  }
+  const slash = requested.indexOf("/")
+  if (slash > 0) {
+    const prefix = requested.slice(0, slash + 1)
+    for (const k of [...known]) if (k && !k.startsWith(prefix)) known.add(prefix + k)
+  }
+  const vb = bareIdOf(v)
+  for (const k of known) if (k === v || k === vb) return requested
+  // 大小写 / 标点差异的等价回声（如 GLM-5.3 vs glm-5.3、DeepSeek-V4.1-Flash）
+  const nv = normId(v)
+  const nvb = normId(vb)
+  if (nv) {
+    for (const k of known) {
+      const nk = normId(k)
+      if (nk && (nk === nv || nk === nvb)) return requested
+    }
   }
   return null
 }
@@ -56,11 +78,15 @@ export function buildEchoAliases(requestedModel, modes = []) {
   const requested = String(requestedModel ?? "").trim()
   const bare = bareIdOf(requested)
   const equivalents = new Set(equivalentModelIds(bare))
-  const aliases = new Set([requested, bare, ...equivalents])
+  const staticAliases = publicAliasesOf(bare)
+  const aliases = new Set([requested, bare, ...equivalents, ...staticAliases])
+  for (const id of [...equivalents, ...staticAliases]) {
+    for (const alias of qwenworkModelAliases(id)) aliases.add(alias)
+  }
   const slash = requested.indexOf("/")
   if (slash > 0) {
     const prefix = requested.slice(0, slash + 1)
-    for (const id of equivalents) aliases.add(prefix + id)
+    for (const id of [...aliases]) if (id && !id.startsWith(prefix)) aliases.add(prefix + id)
   }
   for (const mode of Array.isArray(modes) ? modes : []) {
     const key = String(mode?.key ?? "").trim()
@@ -272,22 +298,169 @@ export function rewriteSseStream(body, { requestedModel, aliases = [], ensureDon
   })
 }
 
+// 缺 content-type 的 200 嗅探：只有 `data:` 行携带可解析 JSON 或 [DONE] 才算 SSE；
+// 纯文本里恰好以 `data:` 开头的行（日志、说明文字等）不能当 SSE。
+export function looksLikeSseText(text) {
+  for (const raw of String(text ?? "").split(/\r?\n/)) {
+    const line = raw.trimStart()
+    if (!line.startsWith("data:")) continue
+    const payload = line.slice(5).trim()
+    if (!payload) continue
+    if (/^\[DONE\]$/i.test(payload)) return true
+    try {
+      JSON.parse(payload)
+      return true
+    } catch {}
+  }
+  return false
+}
+
+/** 已读入内存的 SSE 文本改写（缺 content-type 的 200 兜底用）。 */
+export function rewriteSseText(text, requestedModel, aliases = [], ensureDone = true) {
+  const source = String(text ?? "")
+  const lines = source.split("\n")
+  let sawDone = false
+  const out = lines.map((line) => {
+    const cr = line.endsWith("\r")
+    const body = cr ? line.slice(0, -1) : line
+    if (/^data:\s*\[DONE\]\s*$/i.test(body.trim())) sawDone = true
+    const next = rewriteSseDataLine(body, requestedModel, aliases)
+    return next + (cr ? "\r" : "")
+  })
+  let joined = out.join("\n")
+  if (ensureDone && !sawDone) {
+    if (joined && !joined.endsWith("\n")) joined += "\n"
+    joined += "data: [DONE]\n\n"
+  }
+  return joined
+}
+
+function timeoutErrorOf(message) {
+  const error = new Error(String(message ?? "上游响应嗅探超时"))
+  error.name = "TimeoutError"
+  return error
+}
+
+// 读取整段文本但遵守首包/空闲超时（缺 content-type 的 200 嗅探用）；超时抛 TimeoutError。
+async function readBodyTextWithTimeouts(stream, { firstByteTimeoutMs = 0, idleTimeoutMs = 0, timeoutMessage } = {}) {
+  if (!stream) return ""
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  let sawAny = false
+  try {
+    while (true) {
+      const timeout = sawAny ? idleTimeoutMs : firstByteTimeoutMs
+      let result
+      if (timeout > 0) {
+        let timer = null
+        let timedOut = false
+        const timerPromise = new Promise((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true
+            resolve({ timedOut: true })
+          }, timeout)
+        })
+        try {
+          result = await Promise.race([reader.read().then((r) => ({ r })), timerPromise])
+        } finally {
+          if (timer) clearTimeout(timer)
+        }
+        if (timedOut) {
+          // 不等待 cancel：上游 stream 可能还在挂起，等待会再次卡死。
+          try {
+            reader.cancel(timeoutErrorOf(timeoutMessage)).catch(() => {})
+          } catch {}
+          throw timeoutErrorOf(timeoutMessage)
+        }
+        result = result.r
+      } else {
+        result = await reader.read()
+      }
+      const { done, value } = result
+      if (done) {
+        text += decoder.decode()
+        return text
+      }
+      text += decoder.decode(value, { stream: true })
+      sawAny = true
+    }
+  } catch (error) {
+    try {
+      reader.cancel(error).catch(() => {})
+    } catch {}
+    throw error
+  }
+}
+
 /**
- * 仅对 200 且 content-type 为 JSON 或 text/event-stream 的响应做回显/SSE 规范化。
- * 其它状态与类型原样返回（不碰 body）。改写后删除 content-length / content-encoding。
+ * 对 200 响应做回显/SSE 规范化：
+ *   · content-type 为 text/event-stream 走流式改写；为 JSON 走整体改写；
+ *   · content-type 缺失或不是 JSON/SSE 时先 clone 嗅探（受首包/空闲超时约束），
+ *     确实是 JSON/SSE 才改写并补上正确 content-type，否则原样返回原响应（不碰 body）。
+ * 其它状态原样返回。改写后删除 content-length / content-encoding。
  */
 export async function rewriteServedModelResponse(res, requestedModel, { aliases = [], ensureDone = true, firstByteTimeoutMs = 0, idleTimeoutMs = 0, timeoutMessage, onClose = null } = {}) {
   if (!res || res.status !== 200 || !res.body) return res
   const contentType = String(res.headers.get("content-type") ?? "").toLowerCase()
   const isSse = /text\/event-stream/.test(contentType)
   const isJson = !isSse && /json/.test(contentType)
-  if (!isSse && !isJson) return res
+  if (!isSse && !isJson) {
+    let sniffed = null
+    try {
+      const source = res.clone()
+      if (!source.body) return res
+      sniffed = await readBodyTextWithTimeouts(source.body, { firstByteTimeoutMs, idleTimeoutMs, timeoutMessage })
+    } catch (error) {
+      if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+        try {
+          res.body.cancel(error).catch(() => {})
+        } catch {}
+        try {
+          onClose?.()
+        } catch {}
+        throw error
+      }
+      return res
+    }
+    if (!sniffed) return res
+    let obj = null
+    try {
+      obj = JSON.parse(sniffed)
+    } catch {}
+    const looksSse = !obj && looksLikeSseText(sniffed)
+    if (!obj && !looksSse) return res
+    const headers = new Headers(res.headers)
+    headers.delete("content-length")
+    headers.delete("content-encoding")
+    let next = sniffed
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      const { changed } = rewriteChatJsonObject(obj, requestedModel, aliases)
+      if (!changed) return res
+      next = JSON.stringify(obj)
+      headers.set("content-type", "application/json")
+    } else if (looksSse) {
+      next = rewriteSseText(sniffed, requestedModel, aliases, ensureDone)
+      if (next === sniffed) return res
+      headers.set("content-type", "text/event-stream")
+    } else {
+      return res
+    }
+    try {
+      await res.body.cancel()
+    } catch {}
+    try {
+      onClose?.()
+    } catch {}
+    return new Response(next, { status: res.status, statusText: res.statusText, headers })
+  }
 
   const headers = new Headers(res.headers)
   headers.delete("content-length")
   headers.delete("content-encoding")
 
   if (isSse) {
+    if (!/^text\/event-stream/i.test(String(headers.get("content-type") ?? ""))) headers.set("content-type", "text/event-stream")
     const stream = rewriteSseStream(res.body, {
       requestedModel,
       aliases,
@@ -302,13 +475,16 @@ export async function rewriteServedModelResponse(res, requestedModel, { aliases 
 
   let text
   try {
-    text = await res.text()
+    text = firstByteTimeoutMs > 0 || idleTimeoutMs > 0
+      ? await readBodyTextWithTimeouts(res.body, { firstByteTimeoutMs, idleTimeoutMs, timeoutMessage })
+      : await res.text()
   } catch (error) {
     try {
       onClose?.()
     } catch {}
     throw error
   }
+  if (!/^application\/json(?:\s*;|$)/i.test(String(headers.get("content-type") ?? ""))) headers.set("content-type", "application/json")
   const next = rewriteChatJsonText(text, requestedModel, aliases)
   try {
     onClose?.()

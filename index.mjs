@@ -10,6 +10,7 @@ import { createHash } from "node:crypto"
 import {
   MAAS_CHAT_PATH,
   CONSERVATIVE_TTL_MS,
+  availableModes,
   createChatModesCache,
   createMaasCache,
   fetchChatModesCatalog,
@@ -21,6 +22,8 @@ import {
   modeDisplayName,
   modeEfforts,
   modeKey,
+  modeOutput,
+  modeTag,
   requestBodyText,
   requestModelOf,
 } from "./src/intl-maas.mjs"
@@ -29,6 +32,7 @@ import { buildEchoAliases, rewriteServedModelResponse } from "./src/intl-echo.mj
 import { createRequestGate } from "./src/request-gate.mjs"
 import { redactText, truncateRedacted } from "./src/redact.mjs"
 import { isIntlMappedModel, publicDisplayNameOf, publicModelIdOf, requestedModelIdFor, upstreamModelIdOf } from "./src/intl-model-ids.mjs"
+import { availabilityOf, normalizeModelLimit, planOfAccount, qwenworkModelAliases } from "./src/model-normalize.mjs"
 import { createQwenWorkReuseMethods, latestQwenWorkCredential, qwenWorkDisplayName, syncQwenWorkCredentialFamily } from "./src/qwenwork-import.mjs"
 
 const PROVIDER = "qwenwork-affiliate"
@@ -408,9 +412,53 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
   const intlGate = createRequestGate(options?.gateOptions ?? {})
   // 账号 key -> 最近一次 chat-modes 快照（供回显等价显示名映射；失败保留上一次）
   const intlAliasModes = new Map()
+  // 账号 key -> 最近一次目录可用性快照 { knownKeys, disabledKeys, fallback }：
+  // knownKeys 只含按账号套餐可用的 MaaS key；disabledKeys 记录显式禁用/不可用的 key，
+  // 即使列表过滤为空回退到完整目录也保留禁用约束，不因回退放行。
+  const intlAvailability = new Map()
+
+  // 最近一次账号目录快照；没有快照返回 null（与「有快照但为空」区分）。
+  const latestModesFor = (key) => {
+    if (!key) return null
+    if (intlAliasModes.has(key)) return intlAliasModes.get(key)
+    const good = intlModesCache.peekLastGood(key)
+    if (good && Array.isArray(good.modes)) return good.modes
+    const cached = intlModesCache.peek(key)
+    if (cached && Array.isArray(cached.modes)) return cached.modes
+    return null
+  }
+
+  const deriveAvailability = (record) => {
+    const modes = Array.isArray(record?.modes) ? record.modes : []
+    const plan = String(record?.plan ?? "")
+    const evaluated = availabilityOf(modes, { plan })
+    const knownKeys = new Set(
+      Array.isArray(record?.availableKeys)
+        ? record.availableKeys
+        : evaluated.available.map(modeKey).filter(Boolean),
+    )
+    const disabledKeys = new Set([
+      ...(Array.isArray(record?.disabledKeys) ? record.disabledKeys : []),
+      ...evaluated.unavailable.map(modeKey).filter(Boolean),
+    ])
+    const fallback = typeof record?.fallback === "boolean"
+      ? record.fallback
+      : evaluated.available.length === 0 && modes.length > 0
+    return { knownKeys, disabledKeys, fallback }
+  }
+
+  const availabilityFor = (key) => {
+    if (!key) return null
+    if (intlAvailability.has(key)) return intlAvailability.get(key)
+    const good = intlModesCache.peekLastGood(key)
+    if (good && Array.isArray(good.modes)) return deriveAvailability(good)
+    const cached = intlModesCache.peek(key)
+    if (cached && Array.isArray(cached.modes)) return deriveAvailability(cached)
+    return null
+  }
 
   const aliasesFor = (model, key) => {
-    const modes = intlAliasModes.get(key) ?? []
+    const modes = latestModesFor(key) ?? []
     const requested = requestedModelIdFor(model)
     const aliases = new Set(buildEchoAliases(requested, modes))
     const bare = bareModelId(requested)
@@ -418,10 +466,18 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
     const mappedName = publicDisplayNameOf(upstreamId)
     if (mappedName) aliases.add(mappedName)
     const knownIds = new Set([bare, upstreamId])
+    for (const id of knownIds) for (const alias of qwenworkModelAliases(id)) aliases.add(alias)
     for (const m of INTL_FALLBACK_MODELS) {
       if (knownIds.has(m?.id) && typeof m?.name === "string" && m.name.trim()) aliases.add(m.name.trim())
     }
     return [...aliases]
+  }
+
+  // 最近一次账号目录里真实可用的 MaaS key 集合；无快照返回 null（放行首次请求），
+  // 目录成功但没有 MaaS key 时返回空 Set（拦截陈旧/禁用 key）。
+  const knownKeysFor = (key) => {
+    const state = availabilityFor(key)
+    return state ? state.knownKeys : null
   }
 
   const timeoutSignal = (ms, external) => {
@@ -451,32 +507,73 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
           const auth = opts?.auth
           if (!auth?.access) return models
           const key = intlAuthKey(auth)
+          const authPlan = planOfAccount(auth)
           const snapshot = await intlModesCache.get(key, {
             accessToken: auth.access,
             fetchImpl: opts?.fetchImpl,
             timeoutMs: opts?.timeoutMs,
             signal: opts?.signal,
+            plan: authPlan,
           })
-          const modes = Array.isArray(snapshot?.modes) ? snapshot.modes : []
-          if (modes.length) intlAliasModes.set(key, modes)
+          const plan = authPlan || String(snapshot?.plan ?? "").trim()
+          const rawModes = Array.isArray(snapshot?.modes) ? snapshot.modes : []
+          // 账号可用性过滤（enable/visible/available/allowed 等）；为空时回退完整目录。
+          const modes = availableModes(rawModes, { plan })
+          // 快照成功（含空目录）就记录，供 loader 区分「无快照」与「目录里没有 MaaS key」。
+          intlAliasModes.set(key, modes)
+          const availability = deriveAvailability({
+            modes: rawModes,
+            plan,
+            availableKeys: snapshot?.availableKeys,
+            disabledKeys: snapshot?.disabledKeys,
+            fallback: snapshot?.fallback,
+          })
+          intlAvailability.set(key, availability)
+          const configuredModels = provider?.models && typeof provider.models === "object" ? provider.models : {}
           const merged = { ...models }
           for (const mode of modes) {
             if (!isMaasMode(mode)) continue
             const upstreamId = modeKey(mode)
             if (!upstreamId) continue
             const publicId = publicModelIdOf(upstreamId)
-            if (!publicId || merged[publicId]) continue
+            if (!publicId) continue
+            const configured = configuredModels[publicId] ?? configuredModels[upstreamId] ?? {}
+            const existing = merged[publicId]
             const efforts = modeEfforts(mode)
+            const context = modeContext(mode)
+              || Number(existing?.limit?.context) || Number(configured?.limit?.context) || Number(configured?.context) || 0
+            const output = modeOutput(mode)
+              || Number(existing?.limit?.output) || Number(configured?.limit?.output) || Number(configured?.output) || 0
+            // 合并已有 provider.models[id].tag 与目录 modeTag，再由归一规则拼上下文 K tag。
+            const tags = [existing?.tag, configured?.tag, modeTag(mode)].filter((value) => typeof value === "string" && value.trim())
+            if (existing) {
+              const { limit, tag } = normalizeModelLimit({ context, output, tag: tags.join(" · ") })
+              const next = { ...existing, limit, ...(tag ? { tag } : {}) }
+              if (!tag) delete next.tag
+              merged[publicId] = next
+              continue
+            }
             merged[publicId] = qwenWorkInternal.runtimeModel(INTL_SITE, {
               id: publicId,
               apiId: upstreamId,
-              name: publicDisplayNameOf(upstreamId) || modeDisplayName(mode) || publicId,
-              context: modeContext(mode) || undefined,
-              images: mode?.is_vl === true,
+              name: publicDisplayNameOf(upstreamId) || modeDisplayName(mode) || configured?.name || publicId,
+              context: context || undefined,
+              output: output || undefined,
+              tag: tags.join(" · "),
+              images: mode?.is_vl === true || configured?.capabilities?.input?.image === true || configured?.attachment === true,
               efforts,
               free: false,
               rate: 0,
             })
+          }
+          // qwork-* 逻辑档走网关（非 MaaS）：chat-modes 明确 enable:false / 不可用的档位不得列出，
+          // 网关 listing 返回的同名条目也按禁用集合过滤。
+          if (availability.disabledKeys.size) {
+            for (const id of Object.keys(merged)) {
+              const bare = bareModelId(id)
+              if (!/^qwork-/i.test(bare)) continue
+              if (availability.disabledKeys.has(bare) || availability.disabledKeys.has(id)) delete merged[id]
+            }
           }
           return withIntlPublicModelIds(merged)
         } catch {
@@ -513,9 +610,51 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
             const bare = bareModelId(model)
             const upstreamId = upstreamModelIdOf(bare)
             const requestedModel = requestedModelIdFor(model)
-            if (!isMaasChatModel(model)) {
+            let auth = null
+            let authError = null
+            try {
+              auth = await getAuth()
+            } catch (error) {
+              authError = error
+            }
+            const key = auth?.access ? intlAuthKey(auth) : ""
+            const availability = availabilityFor(key)
+            const knownKeys = availability ? availability.knownKeys : null
+            const maasLike = isMaasChatModel(model)
+            if (maasLike && availability) {
+              const upstreamKey = upstreamModelIdOf(bare)
+              if (availability.disabledKeys.has(upstreamKey)) {
+                // 账号目录明确禁用/不可用的 key：本地拦截，不送 MaaS 也不回落网关；
+                // 目录过滤为空回退时仍保留禁用约束（本地 400）。
+                return intlMaasError({
+                  status: availability.fallback ? 400 : 404,
+                  code: "model_not_found",
+                  message: availability.fallback
+                    ? `QwenWork Intl：模型已被当前账号目录禁用或不可用（${bare}）`
+                    : `QwenWork Intl：模型不可用或未在账号目录中（${bare}）`,
+                })
+              }
+              if (!isMaasChatModel(model, knownKeys)) {
+                // 陈旧 key：最近一次账号目录里没有这个模型，直接 404，不送 MaaS 也不回落网关。
+                return intlMaasError({
+                  status: 404,
+                  code: "model_not_found",
+                  message: `QwenWork Intl：模型不可用或未在账号目录中（${bare}）`,
+                })
+              }
+            }
+            if (!maasLike) {
+              // qwork-* 等网关逻辑档：chat-modes 明确禁用/不可用时本地 400，不调用网关。
+              if (availability && /^qwork-/i.test(bare)
+                && (availability.disabledKeys.has(bare) || availability.disabledKeys.has(upstreamId))) {
+                return intlMaasError({
+                  status: 400,
+                  code: "model_not_found",
+                  message: `QwenWork Intl：模型已被当前账号目录禁用或不可用（${bare}）`,
+                })
+              }
               // 网关回落：新/旧公开 id 也映射回上游 key 再发给网关；
-              // qwenwork-intl 映射模型的响应同样把回显归一为公开 id。
+              // 响应回显统一改写为请求的公开 id（映射模型与 qwork-* 同一规则）。
               const mapped = isIntlMappedModel(bare)
               let fallbackInput = input
               let fallbackInit = init
@@ -526,19 +665,30 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
                 else fallbackInit = { ...(init ?? {}), body: rewritten }
               }
               const fallbackRes = await innerFetch(fallbackInput, fallbackInit)
-              if (!mapped || !requestedModel) return fallbackRes
-              return rewriteServedModelResponse(fallbackRes, requestedModel, { aliases: aliasesFor(requestedModel, "") })
+              if (!requestedModel) return fallbackRes
+              try {
+                return await rewriteServedModelResponse(fallbackRes, requestedModel, {
+                  aliases: aliasesFor(requestedModel, key),
+                  firstByteTimeoutMs: timeouts.firstByteMs,
+                  idleTimeoutMs: timeouts.idleMs,
+                  timeoutMessage: "网关回落响应超时",
+                })
+              } catch (error) {
+                const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError"
+                if (timedOut) {
+                  return intlMaasError({
+                    status: 504,
+                    code: "upstream_timeout",
+                    message: "QwenWork Intl：网关回落响应超时",
+                  })
+                }
+                return intlMaasError(intlSendFailure(error))
+              }
             }
-            let auth
-            try {
-              auth = await getAuth()
-            } catch (error) {
-              return intlMaasError(intlMintFailure(error))
-            }
+            if (authError) return intlMaasError(intlMintFailure(authError))
             if (!auth?.access) {
               return intlMaasError({ status: 401, code: "sign_in_required", message: "QwenWork Intl：缺少登录凭据，请先登录", signIn: "expired" })
             }
-            const key = intlAuthKey(auth)
             const body = JSON.stringify({ ...payload, model: upstreamId })
             const stream = payload?.stream === true
             const aliases = aliasesFor(requestedModel, key)
@@ -671,6 +821,9 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
               try {
                 const out = await rewriteServedModelResponse(res, requestedModel, {
                   aliases,
+                  firstByteTimeoutMs: timeouts.firstByteMs,
+                  idleTimeoutMs: timeouts.idleMs,
+                  timeoutMessage: "QwenWork Intl：MaaS 响应超时",
                   onClose: () => {
                     reqTimeout.cleanup()
                     releaseOnce()
