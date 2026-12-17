@@ -3,12 +3,15 @@
 // 只有官方 claim 返回 succeeded 才算领取成功；eligible/processing 都不冒充到账。
 import { createHash, randomUUID } from "node:crypto"
 import { _internal as vendorInternal } from "./vendor/qoder.mjs"
+import { redactText, truncateRedacted } from "./redact.mjs"
 
 const { qwenworkClientHeaders } = vendorInternal
 
 export const DESKTOP_CAMPAIGN_ID = "hd_33f905bd-111b-4ce1-832b-01f1b06b306e"
 const QWENWORK_ORIGIN = "https://qwenwork.cn"
 const GATEWAY_ORIGIN = "https://gateway.qwenwork.cn"
+// 活动接口要求人机验证（验证码/滑块）时的识别文案：如实上报 captcha，不代解。
+const CAPTCHA_PATTERN = /captcha|验证码|滑块|slider|人机验证|verify[_ -]?human|security[_ -]?verif|secverify|nc[_ -]?token|challenge[_ -]?required/i
 
 // 来自项目 materials 的固定官方案例。包哈希变化时停止，避免拿旧提示词回放新包。
 export const OFFICIAL_REPLAY_CASE = Object.freeze({
@@ -19,12 +22,13 @@ export const OFFICIAL_REPLAY_CASE = Object.freeze({
 })
 
 export class CampaignError extends Error {
-  constructor(message, { status = 0, code = "upstream_error", payload } = {}) {
+  constructor(message, { status = 0, code = "upstream_error", payload, captcha = false } = {}) {
     super(message)
     this.name = "CampaignError"
     this.status = status
     this.code = code
     this.payload = payload
+    this.captcha = captcha
   }
 }
 
@@ -52,14 +56,35 @@ async function requestJson(fetchImpl, url, { method = "GET", token, body, header
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (error) {
-    throw new CampaignError("千问办公活动接口网络失败", { code: "upstream_unavailable", payload: String(error?.message ?? error).slice(0, 160) })
+    const cause = truncateRedacted(error?.message ?? error, 160)
+    throw new CampaignError(`千问办公活动接口网络失败${cause ? `（${cause}）` : ""}`, { code: "upstream_unavailable", payload: cause })
   }
   const text = await response.text()
   let payload = null
-  try { payload = text ? JSON.parse(text) : null } catch { payload = { raw: text.slice(0, 300) } }
+  try { payload = text ? JSON.parse(text) : null } catch { payload = { raw: truncateRedacted(text, 300) } }
+  const saidCode = String(payload?.code ?? payload?.error?.code ?? "")
+  const captchaShell = payload?.captcha === true
+    || payload?.need_captcha === true
+    || payload?.data?.captcha === true
+    || CAPTCHA_PATTERN.test(saidCode)
+    || CAPTCHA_PATTERN.test(String(payload?.message ?? payload?.msg ?? payload?.error?.message ?? "").slice(0, 300))
   if (!response.ok) {
-    const code = String(payload?.code ?? payload?.error?.code ?? `http_${response.status}`)
-    throw new CampaignError(`千问办公活动接口 HTTP ${response.status}`, { status: response.status, code, payload })
+    const code = saidCode || `http_${response.status}`
+    const captcha = captchaShell || CAPTCHA_PATTERN.test(text.slice(0, 600))
+    throw new CampaignError(`千问办公活动接口 HTTP ${response.status}${captcha ? "（需要人机验证）" : ""}`, {
+      status: response.status,
+      code,
+      payload: { ...(payload && typeof payload === "object" ? payload : {}), raw: truncateRedacted(text, 300) },
+      captcha,
+    })
+  }
+  if (captchaShell) {
+    throw new CampaignError("千问办公活动接口要求完成人机验证", {
+      status: response.status,
+      code: saidCode && !CAPTCHA_PATTERN.test(saidCode) ? saidCode : "audit_blocked",
+      payload: { ...(payload && typeof payload === "object" ? payload : {}) },
+      captcha: true,
+    })
   }
   return payload
 }
@@ -93,7 +118,8 @@ async function requestBytes(fetchImpl, url, token) {
         signal: AbortSignal.timeout(30_000),
       })
     } catch (error) {
-      throw new CampaignError("官方案例包下载失败", { code: "upstream_unavailable", payload: String(error?.message ?? error).slice(0, 160) })
+      const cause = truncateRedacted(error?.message ?? error, 160)
+      throw new CampaignError(`官方案例包下载失败${cause ? `（${cause}）` : ""}`, { code: "upstream_unavailable", payload: cause })
     }
     if (response.status >= 300 && response.status < 400) {
       const next = redirectTarget(response.headers.get("location"), current)
@@ -106,7 +132,13 @@ async function requestBytes(fetchImpl, url, token) {
     }
     if (!response.ok) {
       const text = (await response.text()).slice(0, 300)
-      throw new CampaignError(`官方案例包 HTTP ${response.status}`, { status: response.status, code: "upstream_unavailable", payload: text })
+      const captcha = CAPTCHA_PATTERN.test(text)
+      throw new CampaignError(`官方案例包 HTTP ${response.status}${captcha ? "（需要人机验证）" : ""}`, {
+        status: response.status,
+        code: captcha ? "audit_blocked" : "upstream_unavailable",
+        payload: truncateRedacted(text, 300),
+        captcha,
+      })
     }
     const bytes = Buffer.from(await response.arrayBuffer())
     if (bytes.length > 2 * 1024 * 1024) throw new CampaignError("官方案例包超过大小限制", { code: "internal_error" })
@@ -249,7 +281,7 @@ function benefitText(benefit) {
   return "活动福利"
 }
 
-export async function runDesktopCampaignCheckin({
+async function runDesktopCampaignCheckinInner({
   accessToken,
   fetchImpl = fetch,
   campaignId = DESKTOP_CAMPAIGN_ID,
@@ -278,6 +310,9 @@ export async function runDesktopCampaignCheckin({
     claim = await claimBenefit(fetchImpl, campaignToken, campaignId)
   } catch (error) {
     if (!(error instanceof CampaignError)) throw error
+    if (error.captcha) throw error
+    // 上游 5xx / 超时 / 网络故障不是「账号不符合资格」：直接抛给调用方按失败/重试处理。
+    if (error.status >= 500 || error.code === "upstream_unavailable" || error.code === "upstream_timeout") throw error
     const initialError = error
     eligibility = await ensureEligibility(fetchImpl, accessToken, campaignId)
     if (eligibility.eligibility !== "eligible") {
@@ -337,4 +372,22 @@ export async function runDesktopCampaignCheckin({
   }
 }
 
-export const _internal = { appHeaders, ensureEligibility, readPersonalPlan, switchPersonalIdentity, claimBenefit, resolveOfficialCase, runOfficialCaseReplay }
+// 验证码/滑块：如实返回 outcome:"captcha"，不代解、不消耗重试。
+export async function runDesktopCampaignCheckin(options = {}) {
+  try {
+    return await runDesktopCampaignCheckinInner(options)
+  } catch (error) {
+    if (error?.captcha) {
+      const detail = truncateRedacted(error?.payload?.raw ?? error?.message ?? "需要人机验证", 200)
+      return {
+        outcome: "captcha",
+        captcha: true,
+        message: `需要完成验证码/滑块验证，请到千问办公官方客户端手动签到（插件不代解验证码）：${detail}`,
+        detail,
+      }
+    }
+    throw error
+  }
+}
+
+export const _internal = { appHeaders, ensureEligibility, readPersonalPlan, switchPersonalIdentity, claimBenefit, resolveOfficialCase, runOfficialCaseReplay, CAPTCHA_PATTERN }

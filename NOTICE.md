@@ -2,6 +2,8 @@
 
 本项目基于 `MYCF711/magpie-plugin-scaffold`（MIT）派生，部分通用协议原语与工程模式来自以下 MIT 项目。
 
+本地打磨（2026-12-17 第二轮）新增的 `src/intl-errors.mjs`、`src/intl-echo.mjs`、`src/request-gate.mjs` 与 `src/redact.mjs` 为本项目本地实现；其错误分类、回显/SSE 行缓冲、节流冷却与脱敏模式参考了同机 `marvis-plugin`（`src/pipeline/echo-model.mjs`、`src/pipeline/sse.mjs`、`src/pipeline/error-map.mjs`、`src/marvis/request-gate.mjs`、`src/infra/redact.mjs`）与 `magpie-bohr` 的工程结构，未引入新的第三方依赖，相关实现与上游许可证无关。
+
 此外，`src/vendor/qoder.mjs` 直接保留 `@magpie-community/opencode-qoder-auth@0.2.71` 的 QwenWork 设备登录、模型、COSY 请求、续期与额度适配实现，来源为 `magpie-community/plugins` 的 `packages/qoder`（MIT），其协议实现再往上引用 `ufec/CLIProxyAPI`（MIT）。相关版权与上游许可归原作者所有；完整上游许可分别随附在 `src/vendor/LICENSE-magpie-community-plugins` 与 `src/vendor/LICENSE-CLIProxyAPI`。
 
 `icon.png` 来自用户提供的、已验证 DingTalk 有效签名的千问办公安装包，仅用于标识对应产品，图标权利不归本项目作者所有。

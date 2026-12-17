@@ -1,5 +1,28 @@
 # 更新记录
 
+## 本地打磨第二轮 — 2026-12-17
+
+**测试套件与 MaaS 错误/回显/缓存/韧性补齐（对标 marvis / bohr 工程档）**
+
+改了什么：
+- 测试：新增 `tests/` 8 个文件与 `scripts/test-guard.mjs`，`npm test` 改为先守卫（tests/ 缺失或 0 条用例直接 exit 1）再跑 `node --test`；覆盖 MaaS 401 重签、mint 错误映射、错误分类、回显/SSE、chat-modes 缓存/last-good、兜底模型表、UA/body 解析、签到默认关闭/串行/验证码、网关 `failure()`。
+- 新增 `src/intl-errors.mjs`：MaaS 聊天/mint 与网关共用错误分类。401 → 401 `session_expired` + `X-Magpie-Sign-In: expired`；403 仅在明确登录失效码/文本或无错误 code 时才当登录失效，带 code 的风控/内容/权限返回 403 且不清凭据；402/`balance_insufficient` → 429 `rate_limited` 额度中文提示；404 → `model_not_found`；429 保留 `Retry-After`；5xx → `upstream_unavailable` / `upstream_timeout`。
+- 新增 `src/redact.mjs`：错误文案与上游截断文本统一脱敏（Bearer、Authorization、Cookie、JWT、access/refresh token、sk-/key-/cpa_/cpk_ 等）。
+- 新增 `src/intl-echo.mjs`：MaaS 与网关 `qwork-*` 统一回显规则——只把等价回声/目录显示名回写请求的 magpie id，未知值透传；SSE 逐行缓冲保留 LF/CRLF/空行，缺 `[DONE]` 补齐，`reasoning_content`/`reasoning` 双写，支持首包/空闲超时错误帧。
+- `src/intl-maas.mjs`：chat-modes 容错 `schema_version`、按 key 去重、TTL 缓存 + single-flight + last-good（失败不缓存）；mint 单飞、尊重 `ttl_ms`、缺 `expires_at_ms` 取保守最多 10 分钟；思考档位读取真实字段，不再凭空造 `medium`。
+- 新增 `src/request-gate.mjs`：每账号/全局并发上限、最小间隔节流、429/403 冷却与上限；MaaS 聊天非流/首包默认 120 秒、SSE 空闲 300 秒，超时映射 504/错误帧。
+- 国内 `qwenwork-affiliate`：新增 `auto_checkin` 插件选项（默认关闭，调用点实时读），关闭时 `auth.checkin` 返回 `inactive` 且不发请求；多账号签到串行 + 随机抖动；验证码/滑块如实返回 `outcome: "captcha"`，不代解；首次 claim 的 5xx/网络不误报 `ineligible`；claimed 缓存加时窗；错误文本脱敏。
+- 网关 `src/vendor/qoder.mjs`：`failure()` 补语义 code、中文提示、脱敏与 Retry-After；403 不再一律当登录失效；`answer()` 使用共享回显规则并双写 reasoning；SSE 错误帧带 `type/code/status`。
+- 文档：README 增加模型表、插件选项/环境变量、已知限制、测试现状；`docs/verification.md` 去掉历史假测试数字并按 2026-12-17 实测重写；`docs/protocol.md` §7 标注已被 §8 MaaS 取代；NOTICE 补本地模块说明。
+
+怎么验证：
+- `npm test`（`node scripts/test-guard.mjs`）：68 pass / 0 fail / exit 0。
+- 改动文件 `node --check` 全通过；`node scripts/check-error-codes.mjs .` 失败 0；`node scripts/check-ua.mjs .` 失败 0 / 警告 0；`node scripts/check.mjs` 46 通过 / 1 既有失败（缺 `.github/release.yml`）；空目录喂给 `scripts/test-guard.mjs` 返回 exit 1。
+
+未验证：
+- 未重启网关、未执行 `plugin off/on`、未发真实请求（本轮规则禁止）；MaaS 真机 402/403/404/429/5xx、SSE 帧形态、超时与冷却仅 mock 覆盖。
+- 客户端版本仍为 1.2.1，未升级 2.7.1；28 个不可达 `src/` 模块未删除。
+
 ## 0.5.1 — 2026-11-21
 
 **MaaS 请求显式带客户端 UA**

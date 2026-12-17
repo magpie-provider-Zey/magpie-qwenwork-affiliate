@@ -175,7 +175,9 @@ POST /api/marketing/benefits/claim
 
 Native OAuth 已验证：discovery 为 `https://qwenwork.cn/.well-known/openid-configuration`，client_id 为 `qwenwork-desktop-app`，scope 为 `openid offline_access qwen_work`，PKCE S256 + `127.0.0.1` loopback；Growth state 使用规范化渠道和服务端 `tracking_params`。
 
-## 7. 国际站的两份模型目录（2026-11-21 实测）
+## 7. 国际站的两份模型目录（2026-11-21 实测；结论已被 §8 取代）
+
+> 2026-12-17 更新：本节当天“`chat-modes` 不进模型列表”的结论已被 §8 的 MaaS 会话通道取代。客户端对 `harness != qoder-cli` 的模式走 `POST /api/desktop-sessions` 换票，再把 `chat-modes` 的 `key` 作为 `model` 发到票面 `base_url` 的 `/v1/chat/completions`；插件现已把 `chat-modes` 的真实模型合并进 `qwenwork-intl` 目录，并按 §8 路由。本节以下内容仅保留为当时的网关直发失败记录。
 
 `qwenwork.ai` 有两份不同的模型目录，不能混用：
 
@@ -186,7 +188,7 @@ Native OAuth 已验证：discovery 为 `https://qwenwork.cn/.well-known/openid-c
 
 `chat-modes` 是桌面客户端模型选择器自己的目录；把它的 `key` 直接当 `model` 发到 `gateway.qwenwork.ai/chat/completions`，实测全部返回 `unknown or disabled model`。附加 `chat_mode` 字段也会被忽略（响应 `model` 仍是 `qwork-auto` 的显示名），说明真正承载 mode 的字段尚未定位。
 
-因此插件只把 `qwork` 那 3 条作为可聊天模型；`chat-modes` 的 11 条在找到正确的请求体字段之前不进模型列表，避免用户选中即 400。
+当时的结论是只把 `qwork` 那 3 条作为可聊天模型；该限制已被 §8 的 MaaS 会话通道解除：`chat-modes` 的模型现在通过换票后的 `base_url` 聊天，`qwork-*` 仍走网关。
 
 另外：`chat-modes` 里 `qwen3.8-flash`、`glm-5.3` 各出现两次（一次显示名是 `Standard` / `Pro`），按 key 去重时要注意显示名撞名。
 

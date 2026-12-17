@@ -38,6 +38,9 @@ import { createCipheriv, createDecipheriv, createHash, publicEncrypt, randomByte
 import { execFile } from "node:child_process"
 import { readFile, readdir, stat } from "node:fs/promises"
 import { STATUS_CODES } from "node:http"
+import { redactText, truncateRedacted } from "../redact.mjs"
+import { classifyUpstreamError } from "../intl-errors.mjs"
+import { echoModelFor } from "../intl-echo.mjs"
 import { homedir, hostname } from "node:os"
 import { join, resolve } from "node:path"
 import { domainToASCII } from "node:url"
@@ -170,7 +173,7 @@ function chatHeaders(url, u, body, site, model, identity = {}) {
   for (const key of ["Cosy-MachineToken", "Cosy-MachineType"]) if (identity[key]) h[key] = identity[key]
   const host = machineHostname()
   if (host) h["Cosy-MachineHostname"] = host
-  return { ...h, Accept: "text/event-stream", "Cache-Control": "no-cache", "X-Model-Key": model.key, "X-Model-Source": model.source }
+  return { ...h, "User-Agent": `qoderwork/${QWENWORK_APP.version}`, Accept: "text/event-stream", "Cache-Control": "no-cache", "X-Model-Key": model.key, "X-Model-Source": model.source }
 }
 
 // ---- the body codec -----------------------------------------------------------
@@ -1612,6 +1615,7 @@ function failure(status, text) {
   let msg = String(text ?? "").trim()
   let code = ""
   let queue
+  let rawText = String(text ?? "").trim()
   try {
     let j = JSON.parse(msg)
     // #167: an HTTP/message wrapper can hold the actual 10605 body.
@@ -1648,25 +1652,74 @@ function failure(status, text) {
     const ahead = Number(queue?.queueCount) > 0 ? `, ${Math.floor(Number(queue.queueCount))} ahead` : ""
     const tier = queue?.queueType ? ` (this plan's queue: ${queue.queueType}${ahead})` : ahead ? ` (${ahead.slice(2)})` : ""
     const what = queue?.isQueued === true ? "queued the request" : "is busy"
-    return { status: 503, message: `Qoder ${what}${model}${tier}; try again in ${wait}s`, retryAfter: wait, signIn: "", queue: queue ?? {} }
+    return {
+      status: 503,
+      code: "upstream_unavailable",
+      message: redactText(`上游模型排队或繁忙，请 ${wait} 秒后重试（Qoder ${what}${model}${tier}; try again in ${wait}s）`),
+      retryAfter: wait,
+      signIn: "",
+      queue: queue ?? {},
+    }
   }
-  if (QUOTA_CODES.has(code)) return { status: 429, message: "usage limit reached: " + msg, signIn: "" }
-  if (REQUEST_CODES.has(code)) return { status: 400, message: `Qoder refused the request (${code}): ${msg}`, signIn: "" }
+  if (QUOTA_CODES.has(code)) {
+    return {
+      status: 429,
+      code: "rate_limited",
+      message: `额度不足或已用尽（HTTP ${status}${code ? `，code ${code}` : ""}）：${truncateRedacted(msg, 300)}`,
+      signIn: "",
+    }
+  }
+  if (REQUEST_CODES.has(code)) {
+    return {
+      status: 400,
+      code: "invalid_request",
+      message: `请求被上游拒绝（code ${code}）：${truncateRedacted(msg, 300)}`,
+      signIn: "",
+    }
+  }
   // a max_tokens above the model's ceiling, said behind "Error in upstream
   // response": the request's fault on every account, so a 400 that rests
   // none, with the ceiling for ask to send again at (plugins#822)
   const range = MAX_TOKENS_RANGE.exec(msg)
-  if (range) return { status: 400, message: `Qoder refused the request's max_tokens: ${msg}`, signIn: "", maxTokens: Number(range[2]) }
-  if (UPSTREAM_FAILED.test(msg)) return { status: 502, message: msg, signIn: "" }
-  // a refused chat is the built-in's 401, which never marked the account
-  // lapsed: only a refused refresh did (errorResponse says kept). Qoder's
-  // own words go with it: a 401 right after signing in isn't a lapsed
-  // sign-in, and its reason is what says what is (Yayoi_no_yume on X).
-  // lapsed: the job token the call carried was refused, which the loader
-  // renews once and asks again with (plugins#474) before it says so.
+  if (range) {
+    return {
+      status: 400,
+      code: "invalid_request",
+      message: `请求的 max_tokens 超出模型上限（${range[2]}）：${truncateRedacted(msg, 300)}`,
+      signIn: "",
+      maxTokens: Number(range[2]),
+    }
+  }
+  if (UPSTREAM_FAILED.test(msg)) {
+    return { status: 502, code: "upstream_error", message: truncateRedacted(msg, 300), signIn: "" }
+  }
+  // 401 永远是登录失效；403 只有明确登录失效码/登录失效文本，或没有错误 code 时才当登录失效
+  // （见 src/intl-errors.mjs 的 classifyUpstreamError）。403 风控/内容/权限不标账号、不触发重登。
   if (status === 401 || status === 403) {
-    const said = msg && msg !== STATUS_CODES[status] ? ` (Qoder said ${status}: ${msg.slice(0, 300)})` : ""
-    return { status: 401, message: "the sign-in lapsed — sign in again" + said, lapsed: true }
+    const classified = classifyUpstreamError({ status, text: rawText, headers: null, phase: "chat" })
+    if (classified.category === "auth_expired") {
+      return {
+        status: 401,
+        code: "session_expired",
+        message: `登录已失效，请重新登录（sign in again；${classified.message}）`,
+        lapsed: true,
+      }
+    }
+    return {
+      status: classified.status,
+      code: classified.code,
+      message: classified.message,
+      signIn: "",
+      ...(classified.retryAfter ? { retryAfter: classified.retryAfter } : {}),
+    }
+  }
+  if (status === 404 || /model.*(?:not (?:found|exist|allowed|available|enabled)|unavailable|unknown)|no such model|模型.*(?:不存在|不可用)/i.test(msg)) {
+    return {
+      status: 404,
+      code: "model_not_found",
+      message: `模型不可用或不存在（HTTP ${status}${code ? `，code ${code}` : ""}）：${truncateRedacted(msg, 300)}`,
+      signIn: "",
+    }
   }
   // Qoder's words go with the status and code they came in, and the reply
   // itself when it says more than the message: a 429 that names no quota
@@ -1675,10 +1728,24 @@ function failure(status, text) {
   if (status === 429 || msg.toLowerCase().includes("quota")) {
     const raw = String(text ?? "").trim()
     const seen = `Qoder replied HTTP ${status}${code ? `, code ${code}` : ""}`
-    const body = raw && raw !== msg ? `: ${raw.slice(0, 400)}` : ""
-    return { status: 429, message: `usage limit reached: ${msg} (${seen}${body})` }
+    const body = raw && raw !== msg ? `: ${truncateRedacted(raw, 400)}` : ""
+    return {
+      status: 429,
+      code: "rate_limited",
+      message: `请求过于频繁或额度受限（${seen}${body}）：${truncateRedacted(msg, 300)}`,
+      signIn: "",
+    }
   }
-  return { status, message: msg }
+  if (status >= 500) {
+    if (status === 504) {
+      return { status: 504, code: "upstream_timeout", message: `上游等待超时（HTTP 504）：${truncateRedacted(msg, 300)}`, signIn: "" }
+    }
+    return { status: 503, code: "upstream_unavailable", message: `上游服务异常（HTTP ${status}）：${truncateRedacted(msg, 300)}`, signIn: "" }
+  }
+  if (status === 400 || status === 422) {
+    return { status: 400, code: "invalid_request", message: `请求被上游拒绝（HTTP ${status}${code ? `，code ${code}` : ""}）：${truncateRedacted(msg, 300)}`, signIn: "" }
+  }
+  return { status, code: "upstream_error", message: truncateRedacted(msg, 400) }
 }
 
 // errorResponse is a failure as OpenAI's API gives it. signIn is what it
@@ -1686,7 +1753,7 @@ function failure(status, text) {
 // told expired, since the built-in marked only a refused refresh. retryAfter
 // (seconds) is sent as Retry-After.
 const errorResponse = ({ status, message, signIn = status === 401 ? "kept" : undefined, retryAfter }, _statusHint, errorCode) =>
-  new Response(JSON.stringify({ error: { message, type: "qoder_error", code: errorCode ?? "upstream_error", status } }), {
+  new Response(JSON.stringify({ error: { message: redactText(String(message ?? "")), type: "qoder_error", code: errorCode ?? "upstream_error", status } }), {
     status,
     headers: {
       "Content-Type": "application/json",
@@ -2440,9 +2507,9 @@ async function* events(body, tools = []) {
       return
     }
     const delta = chunk?.choices?.[0]?.delta ?? {}
-    if (delta.reasoning_content) {
+    if (delta.reasoning_content || delta.reasoning) {
       said = true
-      yield { reasoning: delta.reasoning_content }
+      yield { reasoning: delta.reasoning_content || delta.reasoning }
     }
     if (typeof delta.content === "string")
       for (const f of a.feed(delta.content)) {
@@ -2541,8 +2608,8 @@ async function opened(res, tools) {
 async function answer({ it, first }, chat, servedName = chat.model) {
   const id = "chatcmpl-" + hexID()
   const created = Math.floor(Date.now() / 1000)
-  if (first.value?.error) return errorResponse(first.value.error, undefined, 'upstream_error')
-  if (first.done) return errorResponse({ status: 502, message: "Qoder ended without an answer" }, undefined, 'upstream_error')
+  if (first.value?.error) return errorResponse(first.value.error, undefined, first.value.error.code ?? 'upstream_error')
+  if (first.done) return errorResponse({ status: 502, code: "upstream_error", message: "上游没有返回内容就结束了（ended without an answer）" }, undefined, 'upstream_error')
 
   if (!chat.stream) {
     const msg = { role: "assistant", content: "" }
@@ -2552,14 +2619,17 @@ async function answer({ it, first }, chat, servedName = chat.model) {
     let usage
     for (let r = first; !r.done; r = await it.next()) {
       const e = r.value
-      if (e.error) return errorResponse(e.error, undefined, 'upstream_error')
+      if (e.error) return errorResponse(e.error, undefined, e.error.code ?? 'upstream_error')
       if (e.text) msg.content += e.text
       if (e.reasoning) reasoning += e.reasoning
       if (e.tool) calls.push({ id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } })
       if (e.args) calls[e.args.index].function.arguments += e.args.text
       if (e.stop) [stop, usage] = [e.stop, e.usage]
     }
-    if (reasoning) msg.reasoning_content = reasoning
+    if (reasoning) {
+      msg.reasoning_content = reasoning
+      msg.reasoning = reasoning
+    }
     if (calls.length) msg.tool_calls = calls
     return Response.json({ id, object: "chat.completion", created, model: servedName, choices: [{ index: 0, message: msg, finish_reason: stop }], ...(usage ? { usage } : {}) })
   }
@@ -2583,12 +2653,12 @@ async function answer({ it, first }, chat, servedName = chat.model) {
       }
       const e = r.value
       if (e.text) ctl.enqueue(chunk({ content: e.text }))
-      else if (e.reasoning) ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
+      else if (e.reasoning) ctl.enqueue(chunk({ reasoning_content: e.reasoning, reasoning: e.reasoning }))
       else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
       else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
       else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
       else if (e.error) {
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: e.error.message, code: e.error.status } })}\n\n`))
+        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: redactText(String(e.error.message ?? "")), type: "upstream_error", code: e.error.code ?? "upstream_error", status: e.error.status ?? 502 } })}\n\n`))
         ctl.close()
       }
     },
@@ -3113,6 +3183,15 @@ const QWORK_FALLBACK_LISTING = {
     { key: "qwen3.8-max-preview", display_name: "Qwen3.8-Max", is_vl: false, is_reasoning: false, max_input_tokens: 131072 },
   ],
 }
+// qwenwork-intl's own static fallback: only the three logical tiers its gateway
+// serves (docs/protocol.md). It must not inherit the domestic QWENWORK_MODELS
+// (flash / pro / qwen3.8-max-preview), which the international gateway does
+// not serve; the live listing and chat-modes supply the real catalogue.
+const QWENWORK_INTL_MODELS = [
+  { id: "qwork-advanced", name: "Pro" },
+  { id: "qwork-auto", name: "Standard" },
+  { id: "qwork-ultimate", name: "Flagship" },
+]
 const QWENWORK_RSA_KEY = `-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDA8iMH5c02LilrsERw9t6Pv5Nc
 4k6Pz1EaDicBMpdpxKduSZu5OANqUq8er4GM95omAGIOPOh+Nx0spthYA2BqGz+l
@@ -3179,8 +3258,9 @@ const parseAccountContext = (ctx, wallets) => {
 
 // QWENWORK_APP is the QwenWork desktop release these calls name, as
 // QwenWorkCN.app 1.2.1's package.json has it (version, and
-// qoderworkUpgradeVersion for the release and its build).
-const QWENWORK_APP = { version: "1.2.1", release: "1.2.1-26092107" }
+// qoderworkUpgradeVersion for the release and its build). It is exported so
+// src/intl-maas.mjs builds its UA and headers from the same constant.
+export const QWENWORK_APP = { version: "1.2.1", release: "1.2.1-26092107" }
 
 // qwenworkClientHeaders are the names QwenWork's own client puts on every
 // gateway call it makes outside a chat (openApiJsonRequest: buildUserAgent,
@@ -3303,6 +3383,8 @@ const SITES = {
     ...QWENWORK_COMMON,
     id: "qwenwork-intl",
     name: "QwenWork Intl",
+    // its own fallback list, never the domestic QWENWORK_MODELS
+    models: QWENWORK_INTL_MODELS,
     clientId: "qwenwork-desktop-app",
     redirect: "https://gateway.qwenwork.ai/oauth/callback",
     web: "https://qwenwork.ai",
@@ -3762,7 +3844,7 @@ const makePlugin = (site) => async ({ client }) => {
       status: e instanceof SignInGone ? 401 : 502,
       message: String(e?.message ?? e).replace(new RegExp(`^${site.name}: `), ""),
       signIn: e?.expired ? "expired" : undefined,
-    }, undefined, 'upstream_error')
+    }, undefined, e instanceof SignInGone ? 'session_expired' : 'upstream_error')
 
   // ask is the answer to a chat completion on the live account cred.
   // asked is what ask asked with: the account it ended on, which a refused
@@ -3818,7 +3900,9 @@ const makePlugin = (site) => async ({ client }) => {
     }
     if (!m) return errorResponse({ status: 400, message: `unknown or disabled model "${chat.model}"` }, undefined, 'model_not_found')
     const name = m.name?.trim()
-    const servedName = name && name !== m.key ? name : chat.model
+    // 只把等价显示名/回声回写请求 id；未知值透传（与 MaaS 路径同一规则，见 src/intl-echo.mjs）。
+    const echoed = name ? echoModelFor(name, chat.model, [m.key, name]) : null
+    const servedName = echoed ?? (name || chat.model)
     const api = siteOf(site, cred).api
     const CHAT_URL = api + CHAT_PATH
     const task = taskOf(sessionOf(chat, named), chat)
@@ -3873,7 +3957,11 @@ const makePlugin = (site) => async ({ client }) => {
         } finally {
           clearTimeout(hush)
         }
-        const f = !res.ok ? failure(res.status, (await res.text()).slice(0, 1 << 20)) : open.first.value?.error
+        let f = !res.ok ? failure(res.status, (await res.text()).slice(0, 1 << 20)) : open.first.value?.error
+        if (f && !res.ok && !(f.retryAfter > 0)) {
+          const ra = Number(res.headers?.get?.("retry-after"))
+          if (Number.isFinite(ra) && ra > 0) f = { ...f, retryAfter: Math.ceil(ra) }
+        }
         if (f) call.abort()
         // a refused job token: renewed once (or the one renewed meanwhile)
         // and the request sent again, before the refusal is said
@@ -3908,7 +3996,7 @@ const makePlugin = (site) => async ({ client }) => {
         // with another account, provider or group member after this one
         // (magpie's X-Magpie-Fallback), a queued request isn't waited out:
         // its 503 goes back at once, saying the queue, and the next is asked
-        if (!f?.queue || waited >= QUEUE.recoveries || fallback) return f ? errorResponse(f, undefined, 'upstream_error') : answer(open, chat, servedName)
+        if (!f?.queue || waited >= QUEUE.recoveries || fallback) return f ? errorResponse(f, undefined, f.code ?? 'upstream_error') : answer(open, chat, servedName)
         if (chat.stream && !held) {
           held = holdQueued(f, init.signal)
           signal = held.signal
@@ -3917,7 +4005,7 @@ const makePlugin = (site) => async ({ client }) => {
         }
         try {
           if (!(await queueWait(api, cred, ask, f.queue, signal, deadline, siteOf(site, cred))))
-            return errorResponse(ask.stuck ? { ...f, message: `${f.message} (the queue hasn't moved in ${Math.round(QUEUE.stuck / 60_000)} minutes with nothing ahead)` } : f, undefined, 'upstream_error')
+            return errorResponse(ask.stuck ? { ...f, message: `${f.message} (the queue hasn't moved in ${Math.round(QUEUE.stuck / 60_000)} minutes with nothing ahead)` } : f, undefined, f.code ?? 'upstream_error')
         } catch (e) {
           return errorResponse({ status: 502, message: e?.message ?? String(e) }, undefined, 'upstream_error')
         }
@@ -3992,7 +4080,7 @@ const makePlugin = (site) => async ({ client }) => {
         i++
         continue
       }
-      if (f) return errorResponse(f, undefined, 'upstream_error')
+      if (f) return errorResponse(f, undefined, f.code ?? 'upstream_error')
       task.answered = true
       return answer(open, chat, m.key === chat.model ? chat.model : m.key)
     }

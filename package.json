@@ -8,6 +8,7 @@
   "files": [
     "index.mjs",
     "src",
+    "tests",
     "README.md",
     "README-TEMPLATE.md",
     "AGENTS.md",
@@ -52,7 +53,7 @@
     "name": "千问办公 QwenWork"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node scripts/test-guard.mjs",
     "check": "node scripts/check.mjs",
     "check:errors": "node scripts/check-error-codes.mjs .",
     "check:ua": "node scripts/check-ua.mjs .",
@@ -65,10 +66,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/MYCF711/magpie-qwenwork-affiliate.git"
+    "url": "git+https://github.com/magpie-provider-Zey/magpie-qwenwork-affiliate.git"
   },
   "bugs": {
-    "url": "https://github.com/MYCF711/magpie-qwenwork-affiliate/issues"
+    "url": "https://github.com/magpie-provider-Zey/magpie-qwenwork-affiliate/issues"
   },
-  "homepage": "https://github.com/MYCF711/magpie-qwenwork-affiliate#readme"
+  "homepage": "https://github.com/magpie-provider-Zey/magpie-qwenwork-affiliate#readme"
 }

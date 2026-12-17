@@ -1,24 +1,37 @@
 # 验证记录
 
-更新时间：2026-11-21（Asia/Shanghai）。本页区分离线测试、公开接口和真实账号验收。
+更新时间：2026-12-17（Asia/Shanghai）。本页区分离线测试、公开接口和真实账号验收；历史 2026-11-21 的生产账号记录保留在下方并标为历史。
 
-## 1. 离线与静态门禁
+## 1. 离线与静态门禁（2026-12-17 实测）
 
 | 项目 | 命令 | 结果 |
 |---|---|---|
-| 全量测试 | `npm test` | 451 pass / 0 fail |
-| 入口契约 | `node --test tests/mount.test.mjs tests/qwenwork-intl.test.mjs` | 13 pass；双 Provider、国际设备流、CN 默认值与 MIT 署名 |
-| 账号复用 | `node --test tests/qwenwork-import.test.mjs` | 8 pass；发现、UID 去重、最新凭据、flow callback、旋转续期同步 |
-| 自动签到 | `node --test tests/campaign.test.mjs` | 9 pass |
-| 合规 | `node scripts/check.mjs` | 48 pass / 0 warning / 0 fail（双 Provider 增加 3 项） |
-| 错误码 | `npm run check:errors` | 0 fail |
-| User-Agent | `npm run check:ua` | 0 fail / 0 warning |
-| 文档时效 | `node scripts/check-docs.mjs` | 4 pass / 0 fail |
-| 隐私 | `node scripts/privacy-scan.mjs` | PASS，0 处 |
+| 全量测试（含 0 测试守卫） | `npm test`（`node scripts/test-guard.mjs`） | 68 pass / 0 fail / exit 0（8 个测试文件；见下） |
+| 测试守卫负例 | 临时空目录运行 `node scripts/test-guard.mjs <empty>` | exit 1，拒绝空跑 |
+| 错误码词表 | `node scripts/check-error-codes.mjs .` | 扫描 42 文件，失败 0，exit 0 |
+| User-Agent | `node scripts/check-ua.mjs .` | 失败 0 / 警告 0，exit 0 |
+| 合规 | `node scripts/check.mjs` | 通过 46 / 警告 0 / 失败 1（既有：缺 `.github/release.yml`），exit 1 |
+| 文档时效 | `node scripts/check-docs.mjs` | 非 git 仓库 exit 2，未作为通过依据 |
+| 隐私 | `node scripts/privacy-scan.mjs` | PASS，0 处（首行 git fatal 因非 git 目录） |
 
-公开仓库不包含 `tests/`、`.github/` 或本机凭据；测试文件仅保留在本机。
+测试文件：`tests/intl-maas.test.mjs`、`tests/intl-errors.test.mjs`、`tests/intl-echo.test.mjs`、`tests/intl-gate.test.mjs`、`tests/intl-loader.test.mjs`、`tests/checkin.test.mjs`、`tests/vendor-gateway.test.mjs`、`tests/static.test.mjs`。
 
-## 2. 安装链接
+覆盖要点：
+- MaaS 401 清缓存重签一次/二次失败 `session_expired + X-Magpie-Sign-In: expired`；mint 错误映射（401/402/403 风控/404/429 `Retry-After`/5xx/非 JSON/缺字段/session_id 不一致）；`ttl_ms` 与缺失 `expires_at_ms` 的保守 TTL；mint 单飞。
+- MaaS 聊天响应分类：402/`balance_insufficient` → 429 `rate_limited` 额度中文提示；404 → `model_not_found`；429 保留 `Retry-After`；5xx → `upstream_unavailable`/`upstream_timeout`。
+- 403 分流：带 code 的风控/内容/权限 403 不置 `expired`、不清缓存、不重签；403 空 body/登录失效码/文本 → `session_expired`。
+- `chat-modes` 解析容错 `schema_version`、按 key 去重、TTL 缓存、single-flight、last-good；兜底模型表仅 `qwork-*`；UA 共享 `QWENWORK_APP`；`Request`/`Buffer`/`Uint8Array` body。
+- 回显与 SSE：仅等价回声/显示名回写请求 id，未知值透传；LF/CRLF/空行、chunk 断行、缺 `[DONE]` 补齐、reasoning 双写；首包/空闲超时输出 504 错误帧。
+- 节流闸：每账号/全局并发、最小间隔、429/403 冷却与上限、排队中止。
+- 国内签到：`auto_checkin` 默认关闭、调用点实时读开关、跨账号串行+抖动、验证码如实返回 `captcha`、首次 claim 5xx 不误报 `ineligible`。
+- 网关 `failure()` 403/429/404/5xx 语义 code 与中文提示、脱敏；网关回显走同一 `echoModelFor` 规则。
+
+## 2. 国际版真机探测（2026-12-17）
+
+- 本轮规则禁止重启网关、执行 `magpie plugin off/on` 与发真实请求；此处引用主会话另路记录：reload 后 `qwenwork-intl/deepseek-flash` 最小探测 HTTP 200，宿主回声 model 为 `qwenwork-intl/deepseek-flash`（`E:\Claude\.code\rounds\plugin-polish-20261217\post-reload-probes.jsonl` 第 4 条、`REPORT.md` §4，非本代理本轮所发）。
+- MaaS 真实响应 `model` 字段、SSE 帧形态、401/403 重签真机路径、402/404/429/5xx 真机返回：**未验证**，当前仅有 mock 证据。
+
+## 3. 安装链接（历史：2026-11-21）
 
 - HTTP 200，无重定向；自定义下载文件名不改变文件内容。
 - 文件大小：422,465,936 B。
@@ -26,7 +39,7 @@
 - Authenticode Valid，主体 `DingTalk Technology Co., Ltd.`；内层 `QwenWorkCN.exe` 签名一致。
 - 插件运行不依赖该安装包，也不启动桌面客户端。
 
-## 3. 固定渠道与设备授权
+## 4. 固定渠道与设备授权（历史：2026-11-21）
 
 ```text
 GET /attribution/query?attribution_id=xingdoukejidownload162
@@ -35,19 +48,19 @@ GET /attribution/query?attribution_id=xingdoukejidownload162
 
 设备授权使用 `/users/sign-in → oauth_callback` 两段式流程。新登录不再展示渠道输入，固定写入规范化渠道 `xingdoukejidownload162`；传入其它渠道或环境变量也不会覆盖。
 
-## 4. 三个账号最终套餐与积分
+## 5. 三个国内账号套餐与积分（历史：2026-11-21）
 
 三个独立账号均通过官方 `account-context` 与 `wallets` 回读，HTTP 均为 200：
 
 | 账号 | 最终套餐 | 月度积分 | 当前总余额 | 下一次刷新 |
 |---|---|---:|---:|---|
-| `****6710` | `qwen-office-basic` / 个人基础版 | 500 | 503.8529 | 2026-12-20 21:08:07（UTC+8） |
-| `****8051` | `qwen-office-basic` / 个人基础版 | 500 | 504.8287 | 2026-12-21 01:42:33（UTC+8） |
-| `****0632` | `qwen-office-basic` / 个人基础版 | 500 | 504.9673 | 2026-12-21 01:42:45（UTC+8） |
+| 掩码账号 A | `qwen-office-basic` / 个人基础版 | 500 | 历史记录已脱敏 | 2026-12-20 21:08:07（UTC+8） |
+| 掩码账号 B | `qwen-office-basic` / 个人基础版 | 500 | 历史记录已脱敏 | 2026-12-21 01:42:33（UTC+8） |
+| 掩码账号 C | `qwen-office-basic` / 个人基础版 | 500 | 历史记录已脱敏 | 2026-12-21 01:42:45（UTC+8） |
 
-总余额由 500 月度积分与原有长期积分构成。`qwenwork#d2ur33` 与 `qwenwork-affiliate` 是同一个 `****6710` 账号，不计为第四个独立账号。
+`qwenwork#d2ur33` 与 `qwenwork-affiliate` 是同一个账号，不计为第四个独立账号。
 
-## 5. 自动签到与身份切换
+## 6. 自动签到与身份切换（历史：2026-11-21）
 
 ```text
 读取 account-context
@@ -66,8 +79,9 @@ claim → ensure
 - 全程未调用模型，未消耗模型 tokens。
 - 三个账号再次签到：第一次只读一次套餐，第二次命中账号缓存且零额外网络请求。
 - processing 通过 `until` 交宿主复查；插件不创建额外定时器。
+- 2026-12-17 起自动签到默认关闭，需在插件选项打开 `auto_checkin`。
 
-## 6. 已有账号复用
+## 7. 已有账号复用（历史：2026-11-21）
 
 - 只读取本机 Magpie `plugin:qwenwork` 的登录索引和凭据。
 - 已在 `qwenwork-affiliate` 中存在的 UID 不再显示复用入口。
@@ -76,18 +90,18 @@ claim → ensure
 - 复用过程不发网络请求；点击时重新读取最新凭据，添加后由现有自动签到完成会员领取。
 - 续期优先采用同一 UID 的最新有效凭据；旋转旧链后同步相关 QwenWork 记录，独立新链不覆盖。
 
-## 7. 国际版与上游许可
+## 8. 国际版与上游许可（历史：2026-11-21，2026-12-17 复核）
 
-- PR #1 原始改动为 4 个文件、40 行新增；审查后保留设备包装字段和独立具名导出，补齐测试、发布文档及许可证署名。
+- PR #1 原始改动为 4 个文件、40 行新增；审查后保留设备包装字段和独立具名导出，补齐发布文档及许可证署名。
 - 国际 Provider 为 `qwenwork-intl`，显示名“千问办公国际版 QwenWork Intl”；不接国内固定渠道、已有账号复用或桌面会员活动。
 - 有效 PKCE 参数实测 `gateway.qwenwork.ai/device/selectAccounts` 返回 302，Location 为 `qwenwork.ai/oauth2/auth`；待授权 poll 返回 404 `{}`。
-- 本机没有国际版账号，因此未独立复验登录后的模型目录和聊天；PR 作者报告的登录与聊天 200 不作为本机实测证据。
+- 2026-11-21 本机当时没有国际版账号，未独立复验登录后的模型目录和聊天；2026-12-17 另路做了一次 `qwenwork-intl/deepseek-flash` 最小 200 探测（见 §2），仍不足以覆盖真实错误分类与流式帧。
 - 协议上游为 `magpie-community/plugins/packages/qoder@0.2.71`（MIT），再往上为 `ufec/CLIProxyAPI`（MIT）。
 - `LICENSE` 已改为实际署名 `MYCF711 and contributors`；`NOTICE.md` 保留 Gyl1219 / PR #1 和上游署名，并随附两份完整 MIT 许可。
 - Free 账号的 700 积分来自官方 500 注册奖励与 200 每日登录奖励；`quota.remaining` 是真实任务额度，不是装饰字段。
 - 三个模型目录均返回 `price_factor=0`，但相同代码题实测扣费：Pro `0.0205`、Standard `0.0051`、Flagship `0.0522`。0.4.4 起国际版不再显示“免费”，未知倍率以 rate 0 留空，不套企业 BYOK 的 1X / 2X / 3X。
 
-## 8. 回滚
+## 9. 回滚
 
 ```bash
 magpie plugin rm magpie-qwenwork-affiliate
