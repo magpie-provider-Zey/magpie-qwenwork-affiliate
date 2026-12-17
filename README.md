@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icon.png" width="112" alt="千问办公 QwenWork">
+
 # 千问办公 QwenWork for magpie
 
 ### 个人基础版 + 每月 500 积分：本机账号一键复用，自动签到，国内版与国际版一个插件。
