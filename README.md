@@ -45,7 +45,7 @@
 - 客户端请求头：MaaS 与网关聊天都带 `User-Agent: qoderwork/<version>`，版本号收敛在 `src/vendor/qoder.mjs` 导出的 `QWENWORK_APP` 单一常量。
 - 认证与错误：MaaS 只有 401、明确的登录失效码 / 文本、或无错误 code 的 403 才按 `session_expired` 处理（清缓存重签一次，仍失败返回 401 + `X-Magpie-Sign-In: expired`）；带 code 的 403 风控 / 内容 / 权限按 403 分类透传，不误清凭据。402 / `balance_insufficient` 归额度（429 `rate_limited`，中文提示），404 → `model_not_found`，429 保留 `Retry-After`，5xx → `upstream_unavailable` / `upstream_timeout`。换票失败或网络异常直接映射为明确错误，不再带真实模型 key 回落网关。
 - 目录缓存：`chat-modes` 按账号 TTL 缓存（默认 60 秒），并发请求 single-flight，失败回 last-good 快照（已选模型不从目录消失），没有 last-good 时退回 `qwork-*` 兜底表；解析容忍 `schema_version` 缺失或变化，按 key 去重。
-- 回显与 SSE：MaaS 与网关 `qwork-*` 路径共用 `src/intl-echo.mjs` 规则——只把等价回声 / 目录显示名回写为请求的 magpie id，未知上游值透传；SSE 逐行缓冲保留 LF/CRLF/空行，干净结束缺 `[DONE]` 时补齐，`reasoning_content` 与 `reasoning` 双写。
+- 回显与 SSE：MaaS 与网关 `qwork-*` 路径共用 `src/intl-echo.mjs` 规则——只把等价回声 / 目录显示名回写为请求的 magpie id，未知上游值原样透传；等价关系来自 `src/intl-model-ids.mjs`（公开 id / 旧别名 / 上游 key 同组）。宿主按模型记录 `api.id`（如 `deepseek-flash`）传 `body.model` 时，非流式 JSON 与 SSE 的响应 `model` 也归一为公开 id `deepseek-v4.1-flash-1017`，出站请求体仍用上游 key；真实换模型（如 `glm-5.3`、`kimi-k3.1-pro`）原样透传。SSE 逐行缓冲保留 LF/CRLF/空行，干净结束缺 `[DONE]` 时补齐，`reasoning_content` 与 `reasoning` 双写。
 - 请求韧性：MaaS mint 按账号 single-flight、尊重 `ttl_ms`、缺 `expires_at_ms` 时用保守 TTL（最多 10 分钟）；聊天非流 / 首包默认 120 秒、SSE 空闲 300 秒，超时返回 `upstream_timeout` 或 504 错误帧；有每账号节流、并发上限与 429/403 冷却。
 - 脱敏：`src/redact.mjs` 覆盖 Bearer / Authorization / Cookie / JWT / token 字段 / sk- key 等模式，错误文本与上游截断文本先脱敏再输出。
 
@@ -71,14 +71,15 @@
 | `qwork-auto` | Standard | 静态兜底 + 网关目录 | 网关 | 以网关目录为准 | 由目录字段决定 | 否 |
 | `qwork-ultimate` | Flagship | 静态兜底 + 网关目录 | 网关 | 以网关目录为准 | 由目录字段决定 | 否 |
 
-登录后，`/api/desktop/chat-modes` 返回的真实模型按 `harness != qoder-cli` 合并进目录（字段 `key` / `i18n.display_name` / `max_input_tokens` 或 `context_config` / `thinking_config.efforts` / `is_vl`）。已知条目示例（完整 11 条以线上目录为准，重复 key 按 key 去重）：
+登录后，`/api/desktop/chat-modes` 返回的真实模型按 `harness != qoder-cli` 合并进目录（字段 `key` / `i18n.display_name` / `max_input_tokens` 或 `context_config` / `thinking_config.efforts` / `is_vl`）。已知条目示例（完整 11 条以线上目录为准，重复 key 按 key 去重）。目录只列出干净公开 id；显示名的字母数字串包含公开 id 的字母数字串（忽略大小写与标点），同供应商不重名：
 
-| id（key） | 显示名 | 来源 | 通道 | 上下文 | efforts | 图片 |
-|---|---|---|---|---|---|---|
-| `deepseek-flash` | DeepSeek-V4.1-Flash | `chat-modes` | MaaS | `chat-modes` 字段 | `chat-modes` 字段 | `chat-modes` 字段 |
-| `glm-5.3` | GLM-5.3（以目录为准） | `chat-modes` | MaaS | `chat-modes` 字段 | `chat-modes` 字段 | `chat-modes` 字段 |
-| `kimi-k3.1-pro` | Kimi K3.1 Pro（以目录为准） | `chat-modes` | MaaS | `chat-modes` 字段 | `chat-modes` 字段 | `chat-modes` 字段 |
+| 公开 id | 上游 key（`apiId` / `api.id`） | 显示名 | 来源 | 通道 | 上下文 | efforts | 图片 |
+|---|---|---|---|---|---|---|---|
+| `deepseek-v4.1-flash-1017` | `deepseek-flash` | DeepSeek V4.1 Flash 1017 | `chat-modes` | MaaS | `chat-modes` 字段 | `chat-modes` 字段 | `chat-modes` 字段 |
+| `glm-5.3` | `glm-5.3` | GLM-5.3（以目录为准） | `chat-modes` | MaaS | `chat-modes` 字段 | `chat-modes` 字段 | `chat-modes` 字段 |
+| `kimi-k3.1-pro` | `kimi-k3.1-pro` | Kimi K3.1 Pro（以目录为准） | `chat-modes` | MaaS | `chat-modes` 字段 | `chat-modes` 字段 | `chat-modes` 字段 |
 
+- 旧公开 id `deepseek-flash` 仍可作为请求别名；MaaS 请求体与网关回落都会把新/旧公开 id 映射回上游 key `deepseek-flash`；回显/SSE 等价规则把上游 key 与目录显示名回写为请求的公开 id。
 - 国际版积分是任务使用额度：Free 计划包含注册奖励和每日登录奖励。目录里的 `price_factor=0` 不代表不扣积分，因此插件不把三个 `qwork-*` 模型标成“免费”；未确认的倍率留空。
 - 国内版 `qwenwork-affiliate` 使用官方网关目录（登录前兜底 `flash` / `pro` / `qwen3.8-max-preview`）。
 
@@ -148,6 +149,7 @@ node scripts/check.mjs
 ```text
 index.mjs               九钩装配、国内账号复用/签到与国际版 MaaS 包装入口
 src/intl-maas.mjs       国际版 MaaS 换票、chat-modes 目录缓存与请求体解析
+src/intl-model-ids.mjs  国际版公开模型 id 映射（干净 slug ↔ 上游 key ↔ 旧别名）
 src/intl-errors.mjs     上游错误分类、中文提示与响应构造
 src/intl-echo.mjs       回显修正、SSE 行缓冲与 reasoning 双写
 src/request-gate.mjs    并发上限、节流与 429/403 冷却
@@ -165,7 +167,8 @@ tests/                  可执行测试套件
 ## 已知限制
 
 - **客户端版本未升级**：`QWENWORK_APP` 仍为 `1.2.1 / 1.2.1-26092107`；社区已有 2.7.1 指纹，升级需要真机实测，尚未做。
-- **MaaS 真机覆盖有限**：402/403/404/429/5xx 分类、mint 单飞、SSE 帧形态、超时与冷却均由 mock 测试覆盖；真机只做过 2026-12-17 reload 后 `qwenwork-intl/deepseek-flash` 最小 HTTP 200 探测，不能替代真实错误与流式帧验证。
+- **MaaS 真机覆盖有限**：402/403/404/429/5xx 分类、mint 单飞、SSE 帧形态、超时与冷却均由 mock 测试覆盖；真机只做过 2026-12-17 reload 后 `qwenwork-intl/deepseek-flash` 最小 HTTP 200 探测，不能替代真实错误与流式帧验证。公开 id 清理（`deepseek-v4.1-flash-1017`）与 `api.id` 回显归一仅由离线测试覆盖，未在运行中的宿主与真机请求复测。
+- **网关回落回显仅代码审查**：已映射模型在网关回落分支的公开 id 映射与回显归一已实现，但当前只有单一映射且 `deepseek-flash` 会先路由到 MaaS，该分支在现配置下不可达，只有代码审查证据。
 - **403 判据依赖响应 body**：带 `code` 的 403 归风控 / 内容 / 权限；空 body 或无 `code` 的 403 按契约 `ERROR-CODES.md` 视为登录失效。
 - **目录缓存延迟**：`chat-modes` 默认缓存 60 秒，新上架模式最多延迟一分钟出现在模型列表。
 - **不可达模块未删**：仓库仍有 28 个从 `index.mjs` 不可达的 `src/` 模块打包在发布包内，未删除，评审时以入口导入图为准。

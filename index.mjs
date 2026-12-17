@@ -28,6 +28,7 @@ import { classifyUpstreamError, errorResponseFromClassification, isAuthLapsedCla
 import { buildEchoAliases, rewriteServedModelResponse } from "./src/intl-echo.mjs"
 import { createRequestGate } from "./src/request-gate.mjs"
 import { redactText, truncateRedacted } from "./src/redact.mjs"
+import { isIntlMappedModel, publicDisplayNameOf, publicModelIdOf, requestedModelIdFor, upstreamModelIdOf } from "./src/intl-model-ids.mjs"
 import { createQwenWorkReuseMethods, latestQwenWorkCredential, qwenWorkDisplayName, syncQwenWorkCredentialFamily } from "./src/qwenwork-import.mjs"
 
 const PROVIDER = "qwenwork-affiliate"
@@ -373,6 +374,32 @@ function bareModelId(model) {
   return slash > 0 ? text.slice(slash + 1) : text
 }
 
+// 宿主模型表只暴露干净公开 id；上游真实 id 保留在 apiId / api.id。
+function withIntlPublicModelIds(models) {
+  const out = {}
+  for (const [id, entry] of Object.entries(models ?? {})) {
+    const bare = bareModelId(id)
+    const publicId = requestedModelIdFor(bare)
+    const mapped = isIntlMappedModel(bare)
+    const nextId = mapped ? publicId : id
+    if (Object.prototype.hasOwnProperty.call(out, nextId)) continue
+    if (!mapped) {
+      out[id] = entry
+      continue
+    }
+    const upstreamId = upstreamModelIdOf(bare)
+    const mappedName = publicDisplayNameOf(upstreamId)
+    out[nextId] = {
+      ...entry,
+      id: nextId,
+      ...(mappedName ? { name: mappedName } : {}),
+      apiId: upstreamId,
+      ...(entry?.api && typeof entry.api === "object" ? { api: { ...entry.api, id: upstreamId } } : {}),
+    }
+  }
+  return out
+}
+
 export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
   const base = await intlBase(ctx, options)
   const baseLoader = base?.auth?.loader
@@ -384,10 +411,15 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
 
   const aliasesFor = (model, key) => {
     const modes = intlAliasModes.get(key) ?? []
-    const aliases = new Set(buildEchoAliases(model, modes))
-    const bare = bareModelId(model)
+    const requested = requestedModelIdFor(model)
+    const aliases = new Set(buildEchoAliases(requested, modes))
+    const bare = bareModelId(requested)
+    const upstreamId = upstreamModelIdOf(bare)
+    const mappedName = publicDisplayNameOf(upstreamId)
+    if (mappedName) aliases.add(mappedName)
+    const knownIds = new Set([bare, upstreamId])
     for (const m of INTL_FALLBACK_MODELS) {
-      if (m?.id === bare && typeof m?.name === "string" && m.name.trim()) aliases.add(m.name.trim())
+      if (knownIds.has(m?.id) && typeof m?.name === "string" && m.name.trim()) aliases.add(m.name.trim())
     }
     return [...aliases]
   }
@@ -414,7 +446,7 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
     provider: {
       ...base.provider,
       async models(provider, opts = {}) {
-        const models = await base.provider.models(provider, opts)
+        const models = withIntlPublicModelIds(await base.provider.models(provider, opts))
         try {
           const auth = opts?.auth
           if (!auth?.access) return models
@@ -430,12 +462,15 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
           const merged = { ...models }
           for (const mode of modes) {
             if (!isMaasMode(mode)) continue
-            const id = modeKey(mode)
-            if (!id || merged[id]) continue
+            const upstreamId = modeKey(mode)
+            if (!upstreamId) continue
+            const publicId = publicModelIdOf(upstreamId)
+            if (!publicId || merged[publicId]) continue
             const efforts = modeEfforts(mode)
-            merged[id] = qwenWorkInternal.runtimeModel(INTL_SITE, {
-              id,
-              name: modeDisplayName(mode) || id,
+            merged[publicId] = qwenWorkInternal.runtimeModel(INTL_SITE, {
+              id: publicId,
+              apiId: upstreamId,
+              name: publicDisplayNameOf(upstreamId) || modeDisplayName(mode) || publicId,
               context: modeContext(mode) || undefined,
               images: mode?.is_vl === true,
               efforts,
@@ -443,7 +478,7 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
               rate: 0,
             })
           }
-          return merged
+          return withIntlPublicModelIds(merged)
         } catch {
           // 目录读不到且没有 last-good：维持网关那 3 个，不影响登录与聊天
           return models
@@ -475,7 +510,25 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
               return intlBadRequest("QwenWork Intl：请求体不是 JSON")
             }
             const model = String(payload?.model ?? "").trim()
-            if (!isMaasChatModel(model)) return innerFetch(input, init)
+            const bare = bareModelId(model)
+            const upstreamId = upstreamModelIdOf(bare)
+            const requestedModel = requestedModelIdFor(model)
+            if (!isMaasChatModel(model)) {
+              // 网关回落：新/旧公开 id 也映射回上游 key 再发给网关；
+              // qwenwork-intl 映射模型的响应同样把回显归一为公开 id。
+              const mapped = isIntlMappedModel(bare)
+              let fallbackInput = input
+              let fallbackInit = init
+              if (mapped && bare !== upstreamId) {
+                const rewritten = JSON.stringify({ ...payload, model: upstreamId })
+                if (init && init.body !== undefined && init.body !== null) fallbackInit = { ...init, body: rewritten }
+                else if (input instanceof Request) fallbackInput = new Request(input, { body: rewritten })
+                else fallbackInit = { ...(init ?? {}), body: rewritten }
+              }
+              const fallbackRes = await innerFetch(fallbackInput, fallbackInit)
+              if (!mapped || !requestedModel) return fallbackRes
+              return rewriteServedModelResponse(fallbackRes, requestedModel, { aliases: aliasesFor(requestedModel, "") })
+            }
             let auth
             try {
               auth = await getAuth()
@@ -486,10 +539,9 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
               return intlMaasError({ status: 401, code: "sign_in_required", message: "QwenWork Intl：缺少登录凭据，请先登录", signIn: "expired" })
             }
             const key = intlAuthKey(auth)
-            const id = bareModelId(model)
-            const body = JSON.stringify({ ...payload, model: id })
+            const body = JSON.stringify({ ...payload, model: upstreamId })
             const stream = payload?.stream === true
-            const aliases = aliasesFor(model, key)
+            const aliases = aliasesFor(requestedModel, key)
 
             // 冷却期内不发上游（429/403 后的账号冷却）
             const cooling = intlGate.cooldownRemaining(key)
@@ -601,7 +653,7 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
                 reqTimeout.cleanup()
                 let out
                 try {
-                  out = await rewriteServedModelResponse(res, model, {
+                  out = await rewriteServedModelResponse(res, requestedModel, {
                     aliases,
                     firstByteTimeoutMs: timeouts.firstByteMs,
                     idleTimeoutMs: timeouts.idleMs,
@@ -617,7 +669,7 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
               }
               // 非流式：reqTimeout 继续覆盖读取响应体，直到 rewrite 读完才清理。
               try {
-                const out = await rewriteServedModelResponse(res, model, {
+                const out = await rewriteServedModelResponse(res, requestedModel, {
                   aliases,
                   onClose: () => {
                     reqTimeout.cleanup()

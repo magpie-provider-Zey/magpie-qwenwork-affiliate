@@ -6,12 +6,12 @@
 
 | 项目 | 命令 | 结果 |
 |---|---|---|
-| 全量测试（含 0 测试守卫） | `npm test`（`node scripts/test-guard.mjs`） | 68 pass / 0 fail / exit 0（8 个测试文件；见下） |
+| 全量测试（含 0 测试守卫） | `npm test`（`node scripts/test-guard.mjs`） | 74 pass / 0 fail / exit 0（8 个测试文件；见下） |
 | 测试守卫负例 | 临时空目录运行 `node scripts/test-guard.mjs <empty>` | exit 1，拒绝空跑 |
-| 错误码词表 | `node scripts/check-error-codes.mjs .` | 扫描 42 文件，失败 0，exit 0 |
+| 错误码词表 | `node scripts/check-error-codes.mjs .` | 扫描 43 文件，失败 0，exit 0 |
 | User-Agent | `node scripts/check-ua.mjs .` | 失败 0 / 警告 0，exit 0 |
 | 合规 | `node scripts/check.mjs` | 通过 46 / 警告 0 / 失败 1（既有：缺 `.github/release.yml`），exit 1 |
-| 文档时效 | `node scripts/check-docs.mjs` | 非 git 仓库 exit 2，未作为通过依据 |
+| 文档时效 | `node scripts/check-docs.mjs` | 失败 1（4 条既有失效链接指向不存在的 `tests/*.test.mjs`），exit 1，未作为通过依据 |
 | 隐私 | `node scripts/privacy-scan.mjs` | PASS，0 处（首行 git fatal 因非 git 目录） |
 
 测试文件：`tests/intl-maas.test.mjs`、`tests/intl-errors.test.mjs`、`tests/intl-echo.test.mjs`、`tests/intl-gate.test.mjs`、`tests/intl-loader.test.mjs`、`tests/checkin.test.mjs`、`tests/vendor-gateway.test.mjs`、`tests/static.test.mjs`。
@@ -25,6 +25,8 @@
 - 节流闸：每账号/全局并发、最小间隔、429/403 冷却与上限、排队中止。
 - 国内签到：`auto_checkin` 默认关闭、调用点实时读开关、跨账号串行+抖动、验证码如实返回 `captcha`、首次 claim 5xx 不误报 `ineligible`。
 - 网关 `failure()` 403/429/404/5xx 语义 code 与中文提示、脱敏；网关回显走同一 `echoModelFor` 规则。
+- 公开模型 id 清理（2026-12-17 第三轮，离线 mock）：`qwenwork-intl` 目录只列 `deepseek-v4.1-flash-1017`（显示名 `DeepSeek V4.1 Flash 1017`，`apiId`/`api.id` 保留 `deepseek-flash`）；旧 id `deepseek-flash` 仍可作请求别名；MaaS 请求体与网关回落映射回 `deepseek-flash`；回显/SSE 对新 id、旧别名、目录显示名等价改写；`deepseek-v4.1-flash-1017` 未在运行中的宿主与真机请求验证（未验证）。
+- 回显归一（2026-12-17 第四轮，离线 mock）：宿主按模型记录 `api.id` 传 `deepseek-flash` 作 `body.model` 时，MaaS 非流式/SSE 与网关回落响应 `model` 归一为公开 id `deepseek-v4.1-flash-1017`，出站请求体保持 `deepseek-flash`；公开 id（裸写与 `qwenwork-intl/` 前缀）同样回显公开 id；真实换模型（`glm-5.3`、`kimi-k3.1-pro`）原样透传；运行中的 3425 宿主与真机请求未验证（未验证）。
 
 ## 2. 国际版真机探测（2026-12-17）
 
@@ -95,7 +97,7 @@ claim → ensure
 - PR #1 原始改动为 4 个文件、40 行新增；审查后保留设备包装字段和独立具名导出，补齐发布文档及许可证署名。
 - 国际 Provider 为 `qwenwork-intl`，显示名“千问办公国际版 QwenWork Intl”；不接国内固定渠道、已有账号复用或桌面会员活动。
 - 有效 PKCE 参数实测 `gateway.qwenwork.ai/device/selectAccounts` 返回 302，Location 为 `qwenwork.ai/oauth2/auth`；待授权 poll 返回 404 `{}`。
-- 2026-11-21 本机当时没有国际版账号，未独立复验登录后的模型目录和聊天；2026-12-17 另路做了一次 `qwenwork-intl/deepseek-flash` 最小 200 探测（见 §2），仍不足以覆盖真实错误分类与流式帧。
+- 2026-11-21 本机当时没有国际版账号，未独立复验登录后的模型目录和聊天；2026-12-17 另路做了一次 `qwenwork-intl/deepseek-flash` 最小 200 探测（见 §2），仍不足以覆盖真实错误分类与流式帧；该旧 id 现为请求别名，新公开 id 为 `qwenwork-intl/deepseek-v4.1-flash-1017`。
 - 协议上游为 `magpie-community/plugins/packages/qoder@0.2.71`（MIT），再往上为 `ufec/CLIProxyAPI`（MIT）。
 - `LICENSE` 已改为实际署名 `MYCF711 and contributors`；`NOTICE.md` 保留 Gyl1219 / PR #1 和上游署名，并随附两份完整 MIT 许可。
 - Free 账号的 700 积分来自官方 500 注册奖励与 200 每日登录奖励；`quota.remaining` 是真实任务额度，不是装饰字段。

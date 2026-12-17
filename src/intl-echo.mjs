@@ -7,6 +7,8 @@
 //   · 可选首包/空闲超时：超时输出带 status 的 SSE 错误帧并关闭。
 // 参考 marvis-plugin/src/pipeline/echo-model.mjs 与 sse.mjs 的结构。
 
+import { equivalentModelIds } from "./intl-model-ids.mjs"
+
 const encoder = new TextEncoder()
 
 function bareIdOf(model) {
@@ -22,7 +24,11 @@ export function echoModelFor(value, requestedModel, aliases = []) {
   const requested = String(requestedModel ?? "").trim()
   if (!v || !requested) return null
   if (v === requested) return requested
-  if (v === bareIdOf(requested)) return requested
+  const bareRequested = bareIdOf(requested)
+  if (v === bareRequested) return requested
+  // 公开 id 与上游 key（旧别名）属于同一等价组：新 id 请求收到 deepseek-flash 回声时回写请求 id。
+  const equivalents = new Set(equivalentModelIds(bareRequested))
+  if (equivalents.has(bareIdOf(v)) || equivalents.has(v)) return requested
   for (const alias of aliases) {
     if (typeof alias === "string" && alias.trim() && alias.trim() === v) return requested
   }
@@ -49,10 +55,16 @@ export function displayAliasesOf(mode) {
 export function buildEchoAliases(requestedModel, modes = []) {
   const requested = String(requestedModel ?? "").trim()
   const bare = bareIdOf(requested)
-  const aliases = new Set([requested, bare])
+  const equivalents = new Set(equivalentModelIds(bare))
+  const aliases = new Set([requested, bare, ...equivalents])
+  const slash = requested.indexOf("/")
+  if (slash > 0) {
+    const prefix = requested.slice(0, slash + 1)
+    for (const id of equivalents) aliases.add(prefix + id)
+  }
   for (const mode of Array.isArray(modes) ? modes : []) {
     const key = String(mode?.key ?? "").trim()
-    if (!key || key !== bare) continue
+    if (!key || !equivalents.has(key)) continue
     for (const alias of displayAliasesOf(mode)) aliases.add(alias)
   }
   return [...aliases].filter(Boolean)

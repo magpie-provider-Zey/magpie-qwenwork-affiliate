@@ -15,6 +15,7 @@ import { randomUUID, createHash } from "node:crypto"
 import { QWENWORK_APP } from "./vendor/qoder.mjs"
 import { classifyUpstreamError } from "./intl-errors.mjs"
 import { redactText, truncateRedacted } from "./redact.mjs"
+import { stripIntlPrefix, upstreamModelIdOf } from "./intl-model-ids.mjs"
 
 export const MAAS_MINT_PATH = "/api/desktop-sessions"
 export const MAAS_CHAT_PATH = "/v1/chat/completions"
@@ -411,9 +412,11 @@ export function createChatModesCache({ ttlMs = CHAT_MODES_TTL_MS, clock = () => 
 }
 
 // 哪些模型键要走 MaaS：网关只认 qwork-* 三个逻辑档，其余都是客户端目录里的真实模型。
+// 公开 id（如 deepseek-v4.1-flash-1017）与旧别名都先映射回上游 key（deepseek-flash）；
 // 传入 knownKeys（已确认的 chat-modes key 集合）时再校验成员，避免旧配置残留键被送去 MaaS。
 export function isMaasChatModel(model, knownKeys) {
-  const id = String(model ?? "").replace(/^qwenwork-intl\//, "").trim()
+  const bare = stripIntlPrefix(model)
+  const id = upstreamModelIdOf(bare)
   if (!id || id.startsWith("qwork-")) return false
   if (knownKeys instanceof Set && knownKeys.size > 0) return knownKeys.has(id)
   if (Array.isArray(knownKeys) && knownKeys.length > 0) return knownKeys.includes(id)

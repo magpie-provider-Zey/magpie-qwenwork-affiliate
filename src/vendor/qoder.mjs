@@ -41,6 +41,7 @@ import { STATUS_CODES } from "node:http"
 import { redactText, truncateRedacted } from "../redact.mjs"
 import { classifyUpstreamError } from "../intl-errors.mjs"
 import { echoModelFor } from "../intl-echo.mjs"
+import { upstreamModelIdOf } from "../intl-model-ids.mjs"
 import { homedir, hostname } from "node:os"
 import { join, resolve } from "node:path"
 import { domainToASCII } from "node:url"
@@ -1066,11 +1067,13 @@ function runtimeModel(site, m) {
   // after a chat. Such a catalog must not feed magpie's Free-first routing or
   // display a free badge; an unknown multiplier stays 0, not "free".
   const catalogPriceUnknown = site.catalogPriceUnknown === true
+  const apiId = m.apiId ?? m.id
   return {
     id: m.id,
     providerID: site.id,
     name: m.name ?? m.id,
-    api: { id: m.id, url: site.api, npm: CHAT },
+    ...(m.apiId !== undefined && m.apiId !== m.id ? { apiId: m.apiId } : {}),
+    api: { id: apiId, url: site.api, npm: CHAT },
     status: "active",
     headers: {},
     options: {},
@@ -3855,7 +3858,9 @@ const makePlugin = (site) => async ({ client }) => {
     let relogged = false
     let renamed = false
     let reclamped = false
-    const listed = (ms) => ms.find((x) => x.key === chat.model)
+    // 公开 id 清理后，网关回落路径也把新/旧公开 id 映射回上游 key 再查目录（仅 qwenwork-intl）。
+    const catalogModel = site.id === "qwenwork-intl" ? upstreamModelIdOf(chat.model) : chat.model
+    const listed = (ms) => ms.find((x) => x.key === catalogModel)
     try {
       m = listed(await models(cred)) ?? listed(await models(cred, true))
       // A model Qoder serves that the account's listing leaves out, or has
@@ -3866,7 +3871,7 @@ const makePlugin = (site) => async ({ client }) => {
       // stale, and every other model was answered 400 here, before a chat
       // could be refused and renew it. An id Qoder has never served is said
       // unknown at once, with no renewal spent on it.
-      if (!m && getAuth && knows(chat.model)) {
+      if (!m && getAuth && knows(catalogModel)) {
         // Off because the credits are used up (plugins#880): on an
         // international personal_professional_trial account Qoder's listing
         // had dfmodel off once the 800 credits were spent, and on again
@@ -3877,7 +3882,7 @@ const makePlugin = (site) => async ({ client }) => {
         // and has off, on an account whose usage read says no credits are
         // left; a usage that can't be read says nothing, and the model goes
         // on to the renewal and the 400 below as before.
-        if ((await models(cred)).off?.has(chat.model)) {
+        if ((await models(cred)).off?.has(catalogModel)) {
           const spent = await creditsSpent(getAuth)
           if (spent) {
             return errorResponse({

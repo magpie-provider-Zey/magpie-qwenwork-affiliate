@@ -1,5 +1,46 @@
 # 更新记录
 
+## 本地打磨第四轮（回显归一修复）— 2026-12-17
+
+**宿主按 `api.id` 请求时，响应 JSON/SSE 的 model 归一为公开 id**
+
+根因：magpie 把模型记录的 `api.id`（上游真实 id，如 `deepseek-flash`）作为 loader `body.model` 传入；`index.mjs` 直接把它当 `requestedModel` 交给 `rewriteServedModelResponse`，于是上游回声被改写回 `deepseek-flash`，对外模型名没有归一到公开 id `deepseek-v4.1-flash-1017`（出站请求本来就用上游 key，只有响应/SSE/`usage.jsonl` 的 served 值错）。
+
+改了什么：
+- `src/intl-model-ids.mjs`：新增 `requestedModelIdFor(model)`，把公开 id / 旧别名 / 上游 `api.id` 统一归一为公开 id，保留 `qwenwork-intl/` 前缀，未映射模型原样返回。
+- `index.mjs`：MaaS 路径 `requestedModel = requestedModelIdFor(model)`，非流式与 SSE 的 `rewriteServedModelResponse` 都用它；出站 `body.model` 仍为上游 key。`aliasesFor` 按归一后的公开 id 构建等价别名（等价 id 组、显示名、目录显示名、兜底显示名）；`withIntlPublicModelIds` 复用 `requestedModelIdFor`。
+- `index.mjs`：网关回落分支先把公开/旧 id 映射回上游 key 再转发；已映射模型的 200 JSON/SSE 同样做回显归一；未映射的 `qwork-*` 保持原路径。
+- 测试：`intl-echo.test.mjs` 补 `requestedModelIdFor` 与 api.id→公开 id 的 JSON/SSE 回显、真实换模型透传；`intl-loader.test.mjs` 补 api.id `deepseek-flash` 请求（JSON + SSE + 目录显示名回声 + 上游请求体断言）与公开 id 请求覆盖，旧别名断言改为公开 id；测试数 71 → 74。
+- 文档：README 模型表/回显说明/已知限制、`docs/protocol.md` §8、`docs/verification.md`、NOTICE 同步公开 id 与回显归一约定。
+
+怎么验证：
+- `npm test`（`node scripts/test-guard.mjs`）：74 pass / 0 fail / exit 0。
+- 改动文件 `node --check` 全通过；`node scripts/check-error-codes.mjs .`、`node scripts/check-ua.mjs .` 失败 0。
+
+未验证：
+- 未重启网关、未执行 `magpie plugin off/on`、未发真实请求；运行中的 3425 宿主 UI 与 `usage.jsonl` 的 served 值未实测。
+- 网关回落分支对已映射模型的回显归一在当前单一映射下不可达（`deepseek-flash` 会先路由到 MaaS），仅代码审查覆盖。
+
+## 本地打磨第三轮（模型公开 id 清理）— 2026-12-17
+
+**qwenwork-intl 公开模型 id 对齐 marvis / bohr：`deepseek-flash` → `deepseek-v4.1-flash-1017`**
+
+改了什么：
+- 新增 `src/intl-model-ids.mjs`：`qwenwork-intl` 公开模型 id 映射。宿主模型表只列干净 slug `deepseek-v4.1-flash-1017`，显示名 `DeepSeek V4.1 Flash 1017`（显示名字母数字串包含模型 id 字母数字串，同供应商不重名）；上游 chat-modes / MaaS key 继续使用 `deepseek-flash`，模型记录保留 `apiId` 与 `api.id` 均为 `deepseek-flash`。
+- `index.mjs`：`qwenwork-intl` 的 `provider.models` 按映射生成公开 id，不再列出旧 `deepseek-flash`；MaaS 请求体把新公开 id 与旧别名统一映射回 `deepseek-flash`；网关回落分支同样映射后转发；回显别名补充映射后的显示名。
+- `src/intl-maas.mjs`：`isMaasChatModel` 先把新公开 id / 旧别名解析为上游 key 再判定是否走 MaaS（支持 `knownKeys`）。
+- `src/intl-echo.mjs`：`echoModelFor` / `buildEchoAliases` 按等价 id 组匹配，新公开 id 请求收到 `deepseek-flash` 或目录显示名回声时回写请求 id；旧别名请求仍回写请求的旧 id；未知上游模型原样透传。
+- `src/vendor/qoder.mjs`：`runtimeModel` 支持 `apiId`（上游真实 id 写入 `api.id` 与 `apiId`）；网关 `ask` 查目录前把新/旧公开 id 映射回上游 key，回显继续走共享规则。
+- 测试：更新 `intl-loader` / `intl-maas` / `intl-echo` / `vendor-gateway` / `static`，覆盖新公开 id 目录、旧别名请求、上游请求体映射、回显/SSE、显示名规则与网关回落映射；测试数 68 → 71。
+- 文档：README 模型表、`docs/protocol.md` §8、`docs/verification.md`、`NOTICE.md` 同步公开 id 与 `apiId` / 别名约定。
+
+怎么验证：
+- `npm test`（`node scripts/test-guard.mjs`）：71 pass / 0 fail / exit 0。
+- 改动文件 `node --check` 全通过；`node scripts/check-error-codes.mjs .`、`node scripts/check-ua.mjs .` 失败 0。
+
+未验证：
+- 本轮规则禁止重启网关、执行 `magpie plugin off/on` 与发真实请求；新公开 id 在运行中的 3425 宿主 UI 与真机请求未验证，旧 id 别名行为仅有离线测试覆盖。
+
 ## 本地打磨第二轮 — 2026-12-17
 
 **测试套件与 MaaS 错误/回显/缓存/韧性补齐（对标 marvis / bohr 工程档）**

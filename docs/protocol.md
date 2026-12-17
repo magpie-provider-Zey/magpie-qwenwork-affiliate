@@ -219,6 +219,7 @@ POST <base_url>/v1/chat/completions
 要点：
 
 - `model` 用 chat-modes 的 key 原样发送；直发网关会 `400 model_not_found`，因为网关只认三个逻辑档。
+- 宿主模型表只暴露干净公开 id（2026-12-17 起）：`deepseek-flash` → `deepseek-v4.1-flash-1017`（显示名 `DeepSeek V4.1 Flash 1017`）；上游 chat-modes / MaaS 仍用 `deepseek-flash`，模型记录里保留 `apiId` / `api.id`。旧 id `deepseek-flash` 继续作为请求别名；MaaS 请求体与网关回落都先把新/旧公开 id 映射回上游 key，回显/SSE 再把上游回声与目录显示名回写为请求公开 id。宿主把模型记录 `api.id`（如 `deepseek-flash`）当 `body.model` 传入时，响应 JSON/SSE 的 `model` 也归一为公开 id `deepseek-v4.1-flash-1017`（`requestedModelIdFor`），真实换模型透传。
 - `base_url` 由签发响应决定，不要写死 `maas.xiaoluozi.cn`（那是客户端的 `ENGINE_MAAS_BASE_URL` 兜底默认值，实测 401）。
 - 凭据 TTL 2 小时，客户端提前 10 分钟续期；`session_id` 必须回填一致，否则客户端会判为不一致。
 - harness 为 `oc` 的条目才有这几步；`qoder-cli` 条目走原网关签名通道。
