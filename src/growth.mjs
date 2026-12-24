@@ -14,7 +14,7 @@
 // 事实边界（与官网 tracking bundle 的 p 正则逐字一致）：
 //   · attribution_id 白名单是 /^[a-zA-Z0-9_-]{1,64}$/；
 //   · event_id 是另一个字段（UUID），与 attribution_id 从不同处取值，不互相冒充；
-//   · xingdoukejiDownload162 是合法渠道名，但渠道名本身不是签名；
+//   · 渠道名必须是 1–64 位字母数字下划线连字符，但渠道名本身不是签名；
 //   · 安装包文件名由 CDN 的 response-content-disposition 决定，服务端不做校验，
 //     所以文件名只能当展示/解析标签，不能当「服务端已确认归属」的证据；
 //   · website 是官网直发哨兵，不是推广渠道，不追加 affiliate 参数。
@@ -317,7 +317,7 @@ function parseUrl(raw) {
 
   // 官方客户端三元组：utm_source=affiliate & utm_medium=<channel> & utm_campaign=online。
   // 官网 /signin 的网页规则还要求 utm_medium 形如 ad+12 位；但客户端非 website
-  // 渠道直接拿渠道名当 medium（如 xingdoukejiDownload162），所以这里按统一白名单收。
+  // 渠道直接拿渠道名当 medium（如 zey0829），所以这里按统一白名单收。
   const source = singleParam(url, "utm_source")
   const medium = singleParam(url, "utm_medium")
   const campaign = singleParam(url, "utm_campaign")

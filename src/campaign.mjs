@@ -35,7 +35,7 @@ export class CampaignError extends Error {
 // 活动接口必须和聊天/账号接口使用同一套客户端身份。之前这里自造了一套
 // （UA QwenWork/2.1.0、写死 build、没有 X-Request-Id），同一个账号在网关眼里
 // 会同时出现两种客户端，属于典型风控信号。现在直接复用 vendor 里那份
-// qwenworkClientHeaders（qoderwork/1.2.1 + 每次请求的 X-Request-Id），
+// qwenworkClientHeaders（同站点 app 版本 UA + 每次请求的 X-Request-Id），
 // 只额外补 Accept、Authorization 和活动接口需要的 App-Mode。
 function appHeaders(accessToken, appModeId = "standard") {
   return {

@@ -50,14 +50,22 @@
 - Authenticode Valid，主体 `DingTalk Technology Co., Ltd.`；内层 `QwenWorkCN.exe` 签名一致。
 - 插件运行不依赖该安装包，也不启动桌面客户端。
 
-## 4. 固定渠道与设备授权（历史：2026-11-21）
+## 4. 固定渠道与设备授权（历史：2026-11-21；2026-12-24 起渠道改为 `zey0829`）
 
 ```text
+（历史基线渠道）
 GET /attribution/query?attribution_id=xingdoukejidownload162
 → 200，source_type=fixed
 ```
 
-设备授权使用 `/users/sign-in → oauth_callback` 两段式流程。新登录不再展示渠道输入，固定写入规范化渠道 `xingdoukejidownload162`；传入其它渠道或环境变量也不会覆盖。
+设备授权使用 `/users/sign-in → oauth_callback` 两段式流程。新登录不再展示渠道输入，固定写入规范化渠道；2026-12-24 起为维护者渠道 `zey0829`（原基线渠道 `xingdoukejidownload162` 已停用），传入其它渠道或环境变量也不会覆盖。`zey0829` 在官方 `/attribution/query` 的登记状态未联网验证（未验证）；本地 `parseAttribution` / `withAttribution` 输出断言已由离线测试覆盖。
+
+2026-12-24 吸收 Johorion 0.6.0–0.6.2 后（离线，mock）：
+- 国内版客户端版本 `2.4.4 / 2.4.4-26120201`、国际版 `2.1.0 / 2.1.0-26120204` 分站上报；`qwenworkClientHeaders(site)` 与 `cosyHeaders` 带站点 UA 与 `X-QwenWork-App-Mode: standard`；`fetchUsage` / `campaignCall` / `dedicatedProbe` 不再发 `Qoder` UA。
+- 国内 / 国际共用 `pacedFetch`（`src/paced-fetch.mjs` + `src/pacing.mjs`）：同账号串行 + 300ms 最小间隔 + 0–200ms 抖动；429/503 冷却并按 `Retry-After` 短路；`balance_insufficient` 等额度错原样透传不冷却。
+- 国际版 `gpt-6.1-sol` 显示名直接为 `gpt-6.1-sol`（`DISPLAY_OVERRIDES`）。
+- 账号复用 `configDirOf` 按候选目录探测 `plugin-auth.json`（`MAGPIE_CONFIG_DIR` → `MAGPIE_HOME` → `~/.config/magpie` → `/config/magpie` → XDG → APPDATA → LOCALAPPDATA）。
+- 全程未重启宿主、未执行 `magpie plugin off/on`、未发真实上游请求（真机复测另见本轮主会话记录）；`node --test` 111 pass / 0 fail，`node scripts/check.mjs` 通过 / 0 失败。
 
 ## 5. 三个国内账号套餐与积分（历史：2026-11-21）
 

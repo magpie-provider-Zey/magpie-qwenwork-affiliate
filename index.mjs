@@ -5,6 +5,7 @@ import { usageWindow } from "./src/quota.mjs"
 import { uidOf } from "./src/credential.mjs"
 import { ICON } from "./src/icon.mjs"
 import { normalizeDistributionChannel, parseAttribution, withAttribution } from "./src/growth.mjs"
+import { pacedFetch } from "./src/paced-fetch.mjs"
 import { runDesktopCampaignCheckin } from "./src/campaign.mjs"
 import { createHash } from "node:crypto"
 import {
@@ -37,7 +38,9 @@ import { createQwenWorkReuseMethods, latestQwenWorkCredential, qwenWorkDisplayNa
 
 const PROVIDER = "qwenwork-affiliate"
 const PROVIDER_NAME = "千问办公 QwenWork"
-const DEFAULT_ATTRIBUTION_ID = "xingdoukejidownload162"
+// 推广归因渠道（Zey 自己的渠道号；原渠道 xingdoukejidownload162 不再使用）。
+// 需符合 /^[a-zA-Z0-9_-]{1,64}$/，规范化后作为 utm_medium 写入登录 URL。
+const DEFAULT_ATTRIBUTION_ID = "zey0829"
 const SITE = Object.freeze({ ...qwenWorkInternal.SITES.qwenwork, id: PROVIDER, name: PROVIDER_NAME })
 const makeQwenWork = protocol.makePlugin(SITE)
 
@@ -198,6 +201,17 @@ export const QwenWorkAffiliateAuthPlugin = async (ctx = {}, _options = {}) => {
           accountId: displayName,
           cardName: displayName,
           attributionId: DEFAULT_ATTRIBUTION_ID,
+        }
+      },
+      // 国内版出站节奏 + 429/503 冷却，与国际版共用同一包装（src/paced-fetch.mjs）。
+      // 只包 fetch，不读 body —— 流式响应原样交回宿主。
+      async loader(getAuth) {
+        const inner = await base.auth.loader(getAuth)
+        const innerFetch = inner?.fetch
+        if (typeof innerFetch !== "function") return inner
+        return {
+          ...inner,
+          fetch: pacedFetch({ innerFetch, getAuth, label: "qwenwork" }),
         }
       },
       async usage(getAuth, provider) {
@@ -588,9 +602,7 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
         const inner = await baseLoader(getAuth)
         const innerFetch = inner?.fetch
         if (typeof innerFetch !== "function") return inner
-        return {
-          ...inner,
-          async fetch(input, init = {}) {
+        const routeFetch = async (input, init = {}) => {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url
             let path = ""
             try {
@@ -839,7 +851,12 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
                 return intlMaasError(intlSendFailure(error, { timedOut }))
               }
             }
-          },
+        }
+        // 国内/国际统一由 paced-fetch 做同账号串行 + 最小间隔 + 抖动 + 429/503 冷却；
+        // 额度耗尽（balance_insufficient 等）原样透传不冷却。MaaS 与网关共用一条队列。
+        return {
+          ...inner,
+          fetch: pacedFetch({ innerFetch: routeFetch, getAuth, label: "qwenwork-intl" }),
         }
       },
     },

@@ -12,7 +12,6 @@
 //
 // 直接把这些 key 发到 gateway 会 400 model_not_found —— 这正是「客户端有、插件没有」的原因。
 import { randomUUID, createHash } from "node:crypto"
-import { QWENWORK_APP } from "./vendor/qoder.mjs"
 import { classifyUpstreamError } from "./intl-errors.mjs"
 import { redactText, truncateRedacted } from "./redact.mjs"
 import { stripIntlPrefix, upstreamModelIdOf } from "./intl-model-ids.mjs"
@@ -21,8 +20,14 @@ import { availabilityOf, filterAvailable, isModelAvailable, modelOutputOf, planN
 export const MAAS_MINT_PATH = "/api/desktop-sessions"
 export const MAAS_CHAT_PATH = "/v1/chat/completions"
 
-// 客户端版本与 vendor 的 QWENWORK_APP 共用一份（一处改，两处 UA / X-QwenWork-* 同步）。
-const CLIENT = QWENWORK_APP
+// 与客户端 getQwenWorkClientHeaders 同形；国际版客户端版本（2.1.0-26120204），
+// 与国内版（vendor 的 site.app 2.4.4）分开报，别互相借版本号。
+const CLIENT = Object.freeze({
+  version: "2.1.0",
+  release: "2.1.0-26120204",
+  build: "26120204",
+  channel: "stable",
+})
 
 // 缺失 expires_at_ms 时的保守 TTL 上限（10 分钟）；即使上游给了更长的 ttl_ms，
 // 没有绝对到期时间就不信超过这个值。
@@ -45,11 +50,13 @@ export function maasClientHeaders({ appModeId = "standard", requestId = randomUU
     "X-Request-Id": requestId,
     "X-QwenWork-Version": CLIENT.version,
     "X-QwenWork-Release-Version": CLIENT.release,
-    "X-QwenWork-Build": CLIENT.release.split("-")[1],
+    "X-QwenWork-Build": CLIENT.build,
     "X-QwenWork-Platform": process.platform,
     "X-QwenWork-Arch": process.arch,
-    "X-QwenWork-Channel": "stable",
+    "X-QwenWork-Channel": CLIENT.channel,
     "X-QwenWork-App-Mode": appModeId,
+    // 客户端真实头（媒体/路由类请求才用，带上不冲突）
+    "X-Agent-Skills": "qwenwork-router",
   }
 }
 
@@ -64,7 +71,16 @@ export function modeKey(mode) {
   return String(mode?.key ?? "").trim()
 }
 
+// 厂商目录里 display_name 偶尔是营销档位名（gpt-6.1-sol 写「旗舰 / Flagship」），
+// 这里只覆盖确认过的，把显示名写回 id 本身；其它一律用厂商原文。
+const DISPLAY_OVERRIDES = Object.freeze({
+  "gpt-6.1-sol": "gpt-6.1-sol",
+})
+
 export function modeDisplayName(mode) {
+  const key = modeKey(mode)
+  const override = DISPLAY_OVERRIDES[key]
+  if (override) return override
   const names = mode?.i18n?.display_name ?? {}
   const order = ["zh", "zh-CN", "en", "zh-HK", "zh-TW", "ja", "pt-BR"]
   for (const k of order) {

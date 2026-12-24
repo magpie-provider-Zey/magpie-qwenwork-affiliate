@@ -6,12 +6,12 @@
 
 ### 个人基础版 + 每月 500 积分：本机账号一键复用，自动签到，国内版与国际版一个插件。
 
-[![version](https://img.shields.io/badge/version-0.5.1-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.6.2-local.1-111111)](CHANGELOG.md)
 [![providers](https://img.shields.io/badge/providers-2-2f81f7)](#通道)
 [![checkin](https://img.shields.io/badge/checkin-auto_checkin-6ea8fe)](#签到与插件选项)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>MYCF711/magpie-qwenwork-affiliate</code> 0.5.1 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
+<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>MYCF711/magpie-qwenwork-affiliate</code> 0.5.1，吸收 <code>Johorion/magpie-qwenwork-affiliate</code> 0.6.0–0.6.2 修复 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
 
 </div>
 
@@ -40,7 +40,7 @@
 ### 国际版
 
 - 使用国际站自己的设备包装字段；`chat-modes` 里 `harness` 不是 `qoder-cli` 的模型走 **MaaS** 会话（先换票，再发到换票返回的 `base_url`），`qwork-*` 三个逻辑档走网关。
-- 客户端请求头：MaaS 与网关聊天都带 `User-Agent: qoderwork/<version>`，版本号收敛在 `src/vendor/qoder.mjs` 导出的 `QWENWORK_APP` 单一常量（`1.2.1 / 1.2.1-26092107`）。
+- 客户端请求头：MaaS 与网关聊天都带 `User-Agent: qoderwork/<version>`；国内版报 2.4.4（`2.4.4-26120201`）、国际版报 2.1.0（`2.1.0-26120204`），各自站点 `app` 常量分开，不互相借版本号。`X-QwenWork-App-Mode` 头两版都带；MaaS 另带 `X-Agent-Skills: qwenwork-router`。COSY 出口、额度、活动与探针都统一带官方客户端 UA，不再出现 `Qoder` 或宿主的 `magpie/<version>`。
 - 认证与错误：MaaS 只有 401、明确的登录失效码 / 文本、或无错误 code 的 403 才按 `session_expired` 处理（清缓存重签一次，仍失败返回 401 + `X-Magpie-Sign-In: expired`）；带 code 的 403 风控 / 内容 / 权限按 403 分类透传，不误清凭据。402 / `balance_insufficient` 归额度（429 `rate_limited`，中文提示），404 → `model_not_found`，429 保留 `Retry-After`，5xx → `upstream_unavailable` / `upstream_timeout`。换票失败或网络异常直接映射为明确错误，不再带真实模型 key 回落网关。
 - 目录缓存：`chat-modes` 按账号 TTL 缓存（默认 60 秒），并发请求 single-flight，失败回 last-good 快照（已选模型不从目录消失），没有 last-good 时退回 `qwork-*` 兜底表；解析容忍 `schema_version` 缺失或变化，按 key 去重。目录按账号可用性过滤（`enable:false` / `visible:false` / `presentation.visible:false` / `is_visible` / `isVisible` / `available:false` / `allowed:false` / `hasAccess:false` / `hasPermission:false` / `disabled:true` 等明确不可用字段，布尔值大小写稳健；带套餐白名单（`plans` / `allowed_plans`）或 `required_plan` 时一并校验，拿不到账号 plan 时两者都保守判不可用，plan 对象取 `name`），过滤结果为空才回退完整目录（回退时已知显式禁用 key 仍本地 400 拦截）；`loader` 对账号目录快照里不存在的 MaaS key 返回 404 `model_not_found`，不送 MaaS 也不回落网关。目录成功但没有 MaaS key（空集合）时同样拦截陈旧/禁用 key；无快照的首次请求放行。
 - 上下文与输出：真实上下文 >= 1,000,000 的模型统一写 `limit.context = 1,000,000`（前端显示 `1M`，不写 1,048,576 让前端变 `1.0M`），不写 K tag；< 1,000,000 保留真实 `limit.context` 并写模型 tag `Math.round(context/1000)+"K"`（如 `900K`、`500K`；静态已知真实值如 131072 → `131K`）。未知上下文省略 `limit.context`，不写 0。已有非上下文 tag 合并为 `500K · 原tag`（≤16 字），满 1M 时清掉上下文 K tag 但保留原 tag。`context_config` 最大窗口优先于 `max_input_tokens`（后者只是默认请求上限）；`limit.output` 只在 `max_output_tokens` / `max_tokens` 有正值时写入，不猜。
@@ -91,7 +91,9 @@
 - 本机已有 `qwenwork` 账号时，在添加账号页面选择对应的 **Reuse QwenWork · 账号名**；复用按 UID 去重，不重新打开浏览器。
 - 没有可复用账号时，选择 **Sign in with QwenWork**，在官方页面完成授权。
 - 国内版续期后会同步本机 `~/.config/magpie/plugin-auth.json` 中的同 UID QwenWork 记录。
-- 国际版 MaaS 换票按账号 single-flight，尊重返回的 `ttl_ms`；缺 `expires_at_ms` 时用保守 TTL（最多 10 分钟）。请求头版本来自 `QWENWORK_APP` 常量（`1.2.1 / 1.2.1-26092107`）。
+- 国际版 MaaS 换票按账号 single-flight，尊重返回的 `ttl_ms`；缺 `expires_at_ms` 时用保守 TTL（最多 10 分钟）。请求头版本来自国际版客户端常量（`2.1.0 / 2.1.0-26120204`）；国内版站点 `app` 为 `2.4.4 / 2.4.4-26120201`。
+- 出站节奏与冷却：国内／国际共用一个 `pacedFetch`（`src/paced-fetch.mjs` + `src/pacing.mjs`）——同账号串行 + 300ms 最小间隔 + 0–200ms 抖动；429 / 503 按 `Retry-After` 冻结该账号并本地回 429 `rate_limited`；额度类错误（`balance_insufficient` / `insufficient_quota` 等）原样透传、不冷却。流式响应原样交回宿主。
+- 归因渠道：`DEFAULT_ATTRIBUTION_ID` 为 `zey0829`（维护者自有渠道号）；`withAttribution` 把它写进登录 URL 的 `utm_medium`（`utm_source=affiliate&utm_campaign=online`）。
 
 ## 额度
 
@@ -156,6 +158,8 @@ src/intl-model-ids.mjs  国际版公开模型 id 映射（干净 slug ↔ 上游
 src/intl-errors.mjs     上游错误分类、中文提示与响应构造
 src/intl-echo.mjs       回显修正、SSE 行缓冲与 reasoning 双写
 src/request-gate.mjs    并发上限、节流与 429/403 冷却
+src/pacing.mjs          出站节奏器（同账号串行 + 抖动）与 429/503 冷却表
+src/paced-fetch.mjs     国内外共用的 loader.fetch 包装（节奏 + 冷却；额度错不冷却）
 src/redact.mjs          凭据与敏感字段脱敏
 src/campaign.mjs        国内会员状态、个人身份切换、官方案例回放与 claim
 src/checkin.mjs         签到入口

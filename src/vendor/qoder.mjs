@@ -149,6 +149,10 @@ function cosyHeaders(url, u, body, site, ts = Math.floor(Date.now() / 1000)) {
     "Accept-Encoding": "identity",
     "Content-Type": "application/json",
     Authorization: `Bearer COSY.${payload}.${sig}`,
+    // 所有走 COSY 的出口（目录、额度、队列、lingma）都带官方客户端 UA；
+    // 不写的话宿主会把 `magpie/<version>` 原样透传（第三方客户端判定）。
+    // site.app 优先：CN 报 2.4.4、INTL 报 2.1.0，别互相借版本号。
+    "User-Agent": `qoderwork/${(site?.app ?? QWENWORK_APP).version}`,
     "Cosy-Business-Product": site?.businessProduct ?? "app",
     "Cosy-Business-Type": "agent",
     "Cosy-ClientIp": m,
@@ -183,7 +187,7 @@ function chatHeaders(url, u, body, site, model, identity = {}) {
   for (const key of ["Cosy-MachineToken", "Cosy-MachineType"]) if (identity[key]) h[key] = identity[key]
   const host = machineHostname()
   if (host) h["Cosy-MachineHostname"] = host
-  return { ...h, "User-Agent": `qoderwork/${QWENWORK_APP.version}`, Accept: "text/event-stream", "Cache-Control": "no-cache", "X-Model-Key": model.key, "X-Model-Source": model.source }
+  return { ...h, Accept: "text/event-stream", "Cache-Control": "no-cache", "X-Model-Key": model.key, "X-Model-Source": model.source }
 }
 
 // ---- the body codec -----------------------------------------------------------
@@ -238,7 +242,7 @@ async function openapi(site, path, { method = "GET", token, body, query } = {}) 
   for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, v)
   // a site whose own client names itself on these calls (QwenWork) sends
   // the same names
-  const headers = { Accept: "application/json", ...(site.clientHeaders?.() ?? {}) }
+  const headers = { Accept: "application/json", ...(site.clientHeaders?.(site) ?? {}) }
   if (body) headers["Content-Type"] = "application/json"
   if (token) headers.Authorization = `Bearer ${token}`
   const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) })
@@ -400,7 +404,7 @@ function dedicatedSite(site, domain, api) {
 // the IDE's probe asks it; undefined when nothing answered.
 async function dedicatedProbe(origin) {
   try {
-    const r = await fetch(origin + DEDICATED_VERSION, { headers: { "User-Agent": "Qoder" }, signal: AbortSignal.timeout(10_000) })
+    const r = await fetch(origin + DEDICATED_VERSION, { headers: { "User-Agent": `qoderwork/${QWENWORK_APP.version}` }, signal: AbortSignal.timeout(10_000) })
     await r.body?.cancel().catch(() => {})
     return r.status
   } catch {
@@ -2812,7 +2816,7 @@ async function fetchUsage(site, deviceToken) {
   let res
   try {
     res = await fetch(site.openapi + "/sash/api/v2/me/usage", {
-      headers: { Accept: "application/json", Authorization: `Bearer ${deviceToken}`, "Cosy-ClientType": "10", "User-Agent": "Qoder" },
+      headers: { Accept: "application/json", Authorization: `Bearer ${deviceToken}`, "Cosy-ClientType": "10", "User-Agent": `qoderwork/${(site?.app ?? QWENWORK_APP).version}` },
       signal: AbortSignal.timeout(20_000),
     })
   } catch (e) {
@@ -2991,10 +2995,17 @@ function campaignTarget(base, s, url) {
 
 // campaignCall is url asked with the device token; Qoder's answer comes back
 // as it is.
-async function campaignCall(url, method, body, deviceToken, machine, signal) {
+async function campaignCall(url, method, body, deviceToken, machine, signal, site) {
   return fetch(url, {
     method,
-    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${deviceToken}`, "Cosy-ClientType": "10", "User-Agent": "Qoder", ...machine },
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${deviceToken}`,
+      "Cosy-ClientType": "10",
+      "User-Agent": `qoderwork/${(site?.app ?? QWENWORK_APP).version}`,
+      ...machine,
+    },
     body: method === "GET" ? undefined : body || "{}",
     signal: signal ?? AbortSignal.timeout(20_000),
   })
@@ -3290,27 +3301,35 @@ const parseAccountContext = (ctx, wallets) => {
   return out
 }
 
-// QWENWORK_APP is the QwenWork desktop release these calls name, as
-// QwenWorkCN.app 1.2.1's package.json has it (version, and
-// qoderworkUpgradeVersion for the release and its build). It is exported so
-// src/intl-maas.mjs builds its UA and headers from the same constant.
-export const QWENWORK_APP = { version: "1.2.1", release: "1.2.1-26092107" }
+// QWENWORK_APP is the QwenWork desktop release these calls name (version and
+// qoderworkUpgradeVersion for the release and its build). CN and INTL ship
+// different builds, so each site carries its own `app`; this is only the
+// fallback. It is exported so src/intl-maas.mjs builds its UA and headers
+// from the same constant.
+export const QWENWORK_APP = { version: "2.4.4", release: "2.4.4-26120201" }
 
 // qwenworkClientHeaders are the names QwenWork's own client puts on every
 // gateway call it makes outside a chat (openApiJsonRequest: buildUserAgent,
 // a fresh X-Request-Id and getQwenWorkClientHeaders): the sign-in poll, the
 // account-context, the device token's refresh. Without them every such
 // call went out as no client at all.
-const qwenworkClientHeaders = () => ({
-  "User-Agent": `qoderwork/${QWENWORK_APP.version}`,
-  "X-Request-Id": randomUUID(),
-  "X-QwenWork-Version": QWENWORK_APP.version,
-  "X-QwenWork-Release-Version": QWENWORK_APP.release,
-  "X-QwenWork-Build": QWENWORK_APP.release.split("-")[1],
-  "X-QwenWork-Platform": process.platform,
-  "X-QwenWork-Arch": process.arch,
-  "X-QwenWork-Channel": "stable",
-})
+// site.app wins so CN names 2.4.4 and INTL names 2.1.0 — a version the client
+// never shipped is its own kind of "not the official client".
+const qwenworkClientHeaders = (site) => {
+  const app = site?.app ?? QWENWORK_APP
+  return {
+    "User-Agent": `qoderwork/${app.version}`,
+    "X-Request-Id": randomUUID(),
+    "X-QwenWork-Version": app.version,
+    "X-QwenWork-Release-Version": app.release,
+    "X-QwenWork-Build": app.release.split("-")[1],
+    "X-QwenWork-Platform": process.platform,
+    "X-QwenWork-Arch": process.arch,
+    "X-QwenWork-Channel": "stable",
+    // getQwenWorkClientHeaders() 的最后一项，之前漏了。客户端总会带。
+    "X-QwenWork-App-Mode": "standard",
+  }
+}
 
 // accountIdentity is the identity QwenWork's client reads off the
 // account-context (fetchUserInfo over normalizeAccountContext: the
@@ -3393,6 +3412,8 @@ const SITES = {
     web: "https://gateway.qwenwork.cn",
     openapi: "https://gateway.qwenwork.cn",
     api: "https://gateway.qwenwork.cn",
+    // 本机 QwenWorkCN 2.4.4-26120201 的真实版本
+    app: { version: "2.4.4", release: "2.4.4-26120201" },
   },
   // QwenWork's enterprise flagship (企业旗舰版): the enterprise's own
   // domain, asked at sign-in — web/openapi/api all live on that one host,
@@ -3428,6 +3449,8 @@ const SITES = {
     deviceWeb: "https://gateway.qwenwork.ai",
     deviceClientId: "cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a",
     deviceRedirect: "qwenwork://",
+    // 本机 QwenWork（国际版）2.1.0-26120204 的真实版本
+    app: { version: "2.1.0", release: "2.1.0-26120204" },
     // Verified on a Free account: price_factor=0 coexists with credit debits.
     catalogPriceUnknown: true,
   },
@@ -3684,7 +3707,7 @@ const makePlugin = (site) => async ({ client }) => {
         const read = async (token, path = site.usagePath) => {
           const s = siteOf(site, cred)
           const res = await fetch(`${s.openapi}${path}`, {
-            headers: { Accept: "application/json", ...(s.clientHeaders?.() ?? {}), Authorization: `Bearer ${token}` },
+            headers: { Accept: "application/json", ...(s.clientHeaders?.(s) ?? {}), Authorization: `Bearer ${token}` },
             signal: AbortSignal.timeout(20_000),
           })
           if (res.status !== 200) throw new UsageStatus(res.status)
@@ -3771,9 +3794,9 @@ const makePlugin = (site) => async ({ client }) => {
       // path — the refusal is the answer.
       const patToken = cred.patAuth && !cred.deviceToken
       const token = patToken ? cred.access : cred.deviceToken
-      let res = await campaignCall(url, method, body, token, machine, init.signal)
+      let res = await campaignCall(url, method, body, token, machine, init.signal, site)
       if (!patToken && (res.status === 401 || res.status === 403))
-        res = await campaignCall(url, method, body, await deviceToken(getAuth, cred.deviceToken), machine, init.signal)
+        res = await campaignCall(url, method, body, await deviceToken(getAuth, cred.deviceToken), machine, init.signal, site)
       return signed(res, renewed(cred))
     } catch (e) {
       if (e?.expired) return signedInError(e)
@@ -3803,13 +3826,13 @@ const makePlugin = (site) => async ({ client }) => {
       // has no second token to rotate, so a refusal is the answer.
       const patToken = cred.patAuth && !cred.deviceToken ? cred.access : ""
       const call = async (url, method, body) => {
-        let res = await campaignCall(url, method, body, patToken || cred.deviceToken, machine)
+        let res = await campaignCall(url, method, body, patToken || cred.deviceToken, machine, undefined, site)
         if (patToken) return res
         if (res.status === 401 || res.status === 403) {
           const token = await deviceToken(getAuth, cred.deviceToken)
           const current = latest(await getAuth())
           cred = { ...current, deviceToken: token }
-          res = await campaignCall(url, method, body, token, machine)
+          res = await campaignCall(url, method, body, token, machine, undefined, site)
         }
         return res
       }

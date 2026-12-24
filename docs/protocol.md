@@ -28,6 +28,8 @@ response-content-disposition=attachment;filename=qwenworkcn-xingdoukejiDownload1
 
 ## 2. 下载归因
 
+> 2026-12-24 起插件默认渠道号改为维护者自己的 `zey0829`（原基线渠道 `xingdoukejidownload162` 不再使用）。下面的下载链接 / 实测记录是 2026-11-20 的协议原始证据，保留作历史。
+
 公开官网下载脚本 `journey-GqgLqwes.js` 的 URL 构造函数：
 
 ```js
@@ -81,6 +83,8 @@ updater.cfg buildChannel / installerChannel
 - 外层 `/users/sign-in` → HTTP 302，Location 为原 `/device/selectAccounts?...`。
 
 本插件选择官方登录 URL 入口，不修改 `updater.cfg`，也不改写安装包。
+
+当前插件渠道号：`DEFAULT_ATTRIBUTION_ID = "zey0829"`（1–8 位小写字母数字，符合 `ATTRIBUTION_RE ^[a-zA-Z0-9_-]{1,64}$`；规范化后仍是 `zey0829`）。该渠道在官方 `/attribution/query` 的登记状态未验证（未联网查询）；`withAttribution` 照常拼 `/users/sign-in?biz_variant=qoderwork&utm_source=affiliate&utm_medium=zey0829&utm_campaign=online&oauth_callback=…`。
 
 ## 3. 设备登录与真实任务
 

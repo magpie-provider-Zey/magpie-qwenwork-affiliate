@@ -1,5 +1,27 @@
 # 更新记录
 
+## 0.6.2-local.1 — 2026-12-24
+
+对照 Johorion/magpie-qwenwork-affiliate 0.6.0–0.6.2（同名包上游）按主题吸收；本地既有打磨全部保留。
+
+改了什么：
+- `src/vendor/qoder.mjs`：`QWENWORK_APP` 兜底改 2.4.4；国内站点 `app` 2.4.4-26120201、国际版 `app` 2.1.0-26120204；`qwenworkClientHeaders(site)` 按站点报版本并补 `X-QwenWork-App-Mode: standard`；`cosyHeaders` / `chatHeaders` / `fetchUsage` / `campaignCall` / `dedicatedProbe` 统一带官方客户端 UA（不再出现 `Qoder`）。
+- `src/intl-maas.mjs`：国际版客户端常量 2.1.0/2.1.0-26120204，MaaS 头补 `X-Agent-Skills: qwenwork-router`；新增 `DISPLAY_OVERRIDES`，`gpt-6.1-sol` 显示名写回 `gpt-6.1-sol`。
+- 新增 `src/pacing.mjs`、`src/paced-fetch.mjs`（与上游 0.6.2 同文件）：同账号串行 + 300ms 间隔 + 0–200ms 抖动；429/503 按 `Retry-After` 冷却短路；额度类错误（`balance_insufficient` 等）原样透传不冷却；流式响应原样返回。
+- `index.mjs`：国内版 `auth.loader` 套 `pacedFetch`（label `qwenwork`）；国际版 loader 路由改为 `routeFetch` 后套 `pacedFetch`（label `qwenwork-intl`），MaaS 与网关共用同一队列与冷却。
+- `src/qwenwork-import.mjs`：`configDirOf` 按候选目录探测 `plugin-auth.json`（`MAGPIE_CONFIG_DIR` → `MAGPIE_HOME` → `~/.config/magpie` → `/config/magpie` → XDG → APPDATA → LOCALAPPDATA）。
+- 推广归因渠道：`DEFAULT_ATTRIBUTION_ID` 由原基线 `xingdoukejidownload162` 改为维护者自有 `zey0829`；`src/growth.mjs` 注释例子同步；`docs/protocol.md` / `docs/verification.md` 历史记录保留并注明新渠道。
+- 未吸收：上游 `src/referral.mjs`（新人礼入口 + 作者赠送 28 元文案）未并入本地。
+- 测试：`intl-gate` 新增 `pacing` / `pacedFetch` / `configDirOf` / 归因渠道用例；`intl-maas` 与 `vendor-gateway` 更新版本号与 UA 断言并新增 `gpt-6.1-sol` 覆盖。测试数 103 → 111。
+
+怎么验证：
+- `node --test`：111 pass / 0 fail / exit 0。
+- `node scripts/check.mjs`：通过 48 / 警告 0 / 失败 0，exit 0；`check-error-codes.mjs .` 0 失败；`check-ua.mjs .` 0 失败 0 警告；`privacy-scan.mjs` PASS。
+
+未验证：
+- `zey0829` 在官方 `/attribution/query` 的登记状态未联网查询。
+- 官方渠道号规范化/风控字段真机表现仅离线 mock；真机 3426 实发见本轮主会话记录。
+
 ## 本地打磨第六轮复核修复 — 2026-12-18
 
 改了什么：
