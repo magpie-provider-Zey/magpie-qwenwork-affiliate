@@ -6,7 +6,7 @@
 |---|---|
 | 仓库 | `MYCF711/magpie-qwenwork-affiliate`（GitHub 公开仓库） |
 | 显示名 | 千问办公 QwenWork |
-| 当前版本 | `0.6.2-local.1` |
+| 当前版本 | `0.6.2-local.2` |
 | Provider | `qwenwork-affiliate`（国内，内部 ID 保留兼容）、`qwenwork-intl`（国际，无渠道或会员活动） |
 | 定位 | 脱离千问办公客户端的模型供应商、已有账号复用与基础版自动领取 |
 

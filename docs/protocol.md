@@ -28,7 +28,7 @@ response-content-disposition=attachment;filename=qwenworkcn-xingdoukejiDownload1
 
 ## 2. 下载归因
 
-> 2026-12-24 起插件默认渠道号改为维护者自己的 `zey0829`（原基线渠道 `xingdoukejidownload162` 不再使用）。下面的下载链接 / 实测记录是 2026-11-20 的协议原始证据，保留作历史。
+> 2026-12-24 起插件默认渠道号改为官网直发哨兵 `website`（不挂任何推广渠道；哨兵只表示「无渠道」，不打进 affiliate 参数）。原基线渠道 `xingdoukejidownload162` 与临时自拟的 `zey0829` 均不再使用。下面的下载链接 / 实测记录是 2026-11-20 的协议原始证据，保留作历史。
 
 公开官网下载脚本 `journey-GqgLqwes.js` 的 URL 构造函数：
 
@@ -84,7 +84,7 @@ updater.cfg buildChannel / installerChannel
 
 本插件选择官方登录 URL 入口，不修改 `updater.cfg`，也不改写安装包。
 
-当前插件渠道号：`DEFAULT_ATTRIBUTION_ID = "zey0829"`（1–8 位小写字母数字，符合 `ATTRIBUTION_RE ^[a-zA-Z0-9_-]{1,64}$`；规范化后仍是 `zey0829`）。该渠道在官方 `/attribution/query` 的登记状态未验证（未联网查询）；`withAttribution` 照常拼 `/users/sign-in?biz_variant=qoderwork&utm_source=affiliate&utm_medium=zey0829&utm_campaign=online&oauth_callback=…`。
+当前插件渠道号：`DEFAULT_ATTRIBUTION_ID = "website"`（官网直发哨兵）。`parseAttribution("website")` 返回空归因 `{attributionId:"", originClientType:"pc", source:"none"}`，`withAttribution` 对哨兵原样返回登录 URL，不拼 `/users/sign-in` 外层、不带任何 UTM 参数；`normalizeDistributionChannel("website")` 回 `website`。2026-12-24 实测归因服务 `GET /attribution/query?attribution_id=zey0829` → HTTP 200 但 `utm_source:"unknown"`、`tracking_params:{}`（未登记，无官方渠道奖励）；`website` 作为哨兵不是可上报渠道，不参与 `/attribution/query` 查询。
 
 ## 3. 设备登录与真实任务
 

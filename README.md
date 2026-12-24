@@ -6,7 +6,7 @@
 
 ### 个人基础版 + 每月 500 积分：本机账号一键复用，自动签到，国内版与国际版一个插件。
 
-[![version](https://img.shields.io/badge/version-0.6.2-local.1-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.6.2-local.2-111111)](CHANGELOG.md)
 [![providers](https://img.shields.io/badge/providers-2-2f81f7)](#通道)
 [![checkin](https://img.shields.io/badge/checkin-auto_checkin-6ea8fe)](#签到与插件选项)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
@@ -93,7 +93,7 @@
 - 国内版续期后会同步本机 `~/.config/magpie/plugin-auth.json` 中的同 UID QwenWork 记录。
 - 国际版 MaaS 换票按账号 single-flight，尊重返回的 `ttl_ms`；缺 `expires_at_ms` 时用保守 TTL（最多 10 分钟）。请求头版本来自国际版客户端常量（`2.1.0 / 2.1.0-26120204`）；国内版站点 `app` 为 `2.4.4 / 2.4.4-26120201`。
 - 出站节奏与冷却：国内／国际共用一个 `pacedFetch`（`src/paced-fetch.mjs` + `src/pacing.mjs`）——同账号串行 + 300ms 最小间隔 + 0–200ms 抖动；429 / 503 按 `Retry-After` 冻结该账号并本地回 429 `rate_limited`；额度类错误（`balance_insufficient` / `insufficient_quota` 等）原样透传、不冷却。流式响应原样交回宿主。
-- 归因渠道：`DEFAULT_ATTRIBUTION_ID` 为 `zey0829`（维护者自有渠道号）；`withAttribution` 把它写进登录 URL 的 `utm_medium`（`utm_source=affiliate&utm_campaign=online`）。
+- 归因渠道：`DEFAULT_ATTRIBUTION_ID` 为官网直发哨兵 `website`（不挂任何推广渠道）；`withAttribution` 遇到哨兵原样返回官方登录 URL，不追加 `utm_source` / `utm_medium` / `utm_campaign`。
 
 ## 额度
 

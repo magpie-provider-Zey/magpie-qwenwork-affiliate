@@ -1,5 +1,23 @@
 # 更新记录
 
+## 0.6.2-local.2 — 2026-12-24
+
+推广归因默认改回官网直发哨兵，不挂任何渠道。
+
+改了什么：
+- `index.mjs`：`DEFAULT_ATTRIBUTION_ID` 由临时自拟渠道改回官网直发哨兵 `website`。`src/growth.mjs` 把 `website` 当哨兵：`parseAttribution("website")` 回空归因（`attributionId:""`、`source:"none"`），`withAttribution` 原样返回登录 URL，不拼 `/users/sign-in` 外层、不带 `utm_source` / `utm_medium` / `utm_campaign`。
+- `src/growth.mjs`：仅改注释（去掉具体渠道号例子）；哨兵语义与普通渠道分支未变。
+- 测试：`tests/intl-gate.test.mjs` 归因用例改为断言默认值为 `website`、哨兵不追加 UTM、普通渠道名仍拼 affiliate 三元组（回归守卫）。
+- 文档：`README.md` / `docs/protocol.md` / `docs/verification.md` 同步；2026-12-24 实测归因服务对 `zey0829` 返回 HTTP 200 但 `utm_source:"unknown"`、`tracking_params:{}`（未登记、无官方渠道奖励），该自拟渠道已弃用。
+- 版本 `0.6.2-local.1` → `0.6.2-local.2`（`package.json` / `MAINTENANCE.md` / README 徽章）。
+
+怎么验证：
+- `node --test`：111 pass / 0 fail。
+- `node scripts/check.mjs`、`check-error-codes.mjs`、`check-ua.mjs`、`privacy-scan.mjs` 全过。
+
+未验证：
+- 未发真实登录请求验证哨兵模式下官方页面表现（只读实测与离线断言已覆盖）。
+
 ## 0.6.2-local.1 — 2026-12-24
 
 对照 Johorion/magpie-qwenwork-affiliate 0.6.0–0.6.2（同名包上游）按主题吸收；本地既有打磨全部保留。
@@ -10,7 +28,7 @@
 - 新增 `src/pacing.mjs`、`src/paced-fetch.mjs`（与上游 0.6.2 同文件）：同账号串行 + 300ms 间隔 + 0–200ms 抖动；429/503 按 `Retry-After` 冷却短路；额度类错误（`balance_insufficient` 等）原样透传不冷却；流式响应原样返回。
 - `index.mjs`：国内版 `auth.loader` 套 `pacedFetch`（label `qwenwork`）；国际版 loader 路由改为 `routeFetch` 后套 `pacedFetch`（label `qwenwork-intl`），MaaS 与网关共用同一队列与冷却。
 - `src/qwenwork-import.mjs`：`configDirOf` 按候选目录探测 `plugin-auth.json`（`MAGPIE_CONFIG_DIR` → `MAGPIE_HOME` → `~/.config/magpie` → `/config/magpie` → XDG → APPDATA → LOCALAPPDATA）。
-- 推广归因渠道：`DEFAULT_ATTRIBUTION_ID` 由原基线 `xingdoukejidownload162` 改为维护者自有 `zey0829`；`src/growth.mjs` 注释例子同步；`docs/protocol.md` / `docs/verification.md` 历史记录保留并注明新渠道。
+- 推广归因渠道：`DEFAULT_ATTRIBUTION_ID` 由原基线 `xingdoukejidownload162` 改为临时自拟渠道（同一日内已在 0.6.2-local.2 撤销并改回 `website` 哨兵）；`docs/protocol.md` / `docs/verification.md` 历史记录保留并注明变更。
 - 未吸收：上游 `src/referral.mjs`（新人礼入口 + 作者赠送 28 元文案）未并入本地。
 - 测试：`intl-gate` 新增 `pacing` / `pacedFetch` / `configDirOf` / 归因渠道用例；`intl-maas` 与 `vendor-gateway` 更新版本号与 UA 断言并新增 `gpt-6.1-sol` 覆盖。测试数 103 → 111。
 
@@ -19,7 +37,6 @@
 - `node scripts/check.mjs`：通过 48 / 警告 0 / 失败 0，exit 0；`check-error-codes.mjs .` 0 失败；`check-ua.mjs .` 0 失败 0 警告；`privacy-scan.mjs` PASS。
 
 未验证：
-- `zey0829` 在官方 `/attribution/query` 的登记状态未联网查询。
 - 官方渠道号规范化/风控字段真机表现仅离线 mock；真机 3426 实发见本轮主会话记录。
 
 ## 本地打磨第六轮复核修复 — 2026-12-18

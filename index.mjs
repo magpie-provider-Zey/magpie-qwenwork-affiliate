@@ -38,9 +38,10 @@ import { createQwenWorkReuseMethods, latestQwenWorkCredential, qwenWorkDisplayNa
 
 const PROVIDER = "qwenwork-affiliate"
 const PROVIDER_NAME = "千问办公 QwenWork"
-// 推广归因渠道（Zey 自己的渠道号；原渠道 xingdoukejidownload162 不再使用）。
-// 需符合 /^[a-zA-Z0-9_-]{1,64}$/，规范化后作为 utm_medium 写入登录 URL。
-const DEFAULT_ATTRIBUTION_ID = "zey0829"
+// 推广归因渠道：官网直发哨兵 website（不挂任何推广渠道）。
+// src/growth.mjs 把 website 当哨兵处理：parseAttribution 回空归因，withAttribution 原样返回登录 URL。
+// 不再使用已停用的 xingdoukejidownload162，也不用自拟渠道号。
+const DEFAULT_ATTRIBUTION_ID = "website"
 const SITE = Object.freeze({ ...qwenWorkInternal.SITES.qwenwork, id: PROVIDER, name: PROVIDER_NAME })
 const makeQwenWork = protocol.makePlugin(SITE)
 

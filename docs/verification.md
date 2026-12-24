@@ -50,7 +50,7 @@
 - Authenticode Valid，主体 `DingTalk Technology Co., Ltd.`；内层 `QwenWorkCN.exe` 签名一致。
 - 插件运行不依赖该安装包，也不启动桌面客户端。
 
-## 4. 固定渠道与设备授权（历史：2026-11-21；2026-12-24 起渠道改为 `zey0829`）
+## 4. 固定渠道与设备授权（历史：2026-11-21；2026-12-24 起默认改为官网直发哨兵 `website`）
 
 ```text
 （历史基线渠道）
@@ -58,7 +58,7 @@ GET /attribution/query?attribution_id=xingdoukejidownload162
 → 200，source_type=fixed
 ```
 
-设备授权使用 `/users/sign-in → oauth_callback` 两段式流程。新登录不再展示渠道输入，固定写入规范化渠道；2026-12-24 起为维护者渠道 `zey0829`（原基线渠道 `xingdoukejidownload162` 已停用），传入其它渠道或环境变量也不会覆盖。`zey0829` 在官方 `/attribution/query` 的登记状态未联网验证（未验证）；本地 `parseAttribution` / `withAttribution` 输出断言已由离线测试覆盖。
+设备授权使用 `/users/sign-in → oauth_callback` 两段式流程。新登录不再展示渠道输入；2026-12-24 起默认值为官网直发哨兵 `website`（不挂任何推广渠道），`withAttribution` 遇到哨兵原样返回登录 URL、不追加 UTM 参数，传入其它渠道或环境变量也不会覆盖。此前临时用过的 `zey0829` 经实查归因服务为未登记（HTTP 200，`utm_source:"unknown"`，无追踪参数），已弃用；原基线渠道 `xingdoukejidownload162` 同样停用。本地 `parseAttribution("website")` 回空归因、`withAttribution` 原样返回、普通渠道名仍拼 affiliate 三元组的断言已由离线测试覆盖。
 
 2026-12-24 吸收 Johorion 0.6.0–0.6.2 后（离线，mock）：
 - 国内版客户端版本 `2.4.4 / 2.4.4-26120201`、国际版 `2.1.0 / 2.1.0-26120204` 分站上报；`qwenworkClientHeaders(site)` 与 `cosyHeaders` 带站点 UA 与 `X-QwenWork-App-Mode: standard`；`fetchUsage` / `campaignCall` / `dedicatedProbe` 不再发 `Qoder` UA。

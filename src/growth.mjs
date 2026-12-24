@@ -317,7 +317,7 @@ function parseUrl(raw) {
 
   // 官方客户端三元组：utm_source=affiliate & utm_medium=<channel> & utm_campaign=online。
   // 官网 /signin 的网页规则还要求 utm_medium 形如 ad+12 位；但客户端非 website
-  // 渠道直接拿渠道名当 medium（如 zey0829），所以这里按统一白名单收。
+  // 渠道直接拿渠道名当 medium，所以这里按统一白名单收。website 由 channelResult 走哨兵分支回空归因。
   const source = singleParam(url, "utm_source")
   const medium = singleParam(url, "utm_medium")
   const campaign = singleParam(url, "utm_campaign")
