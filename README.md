@@ -11,7 +11,7 @@
 [![checkin](https://img.shields.io/badge/checkin-auto_checkin-6ea8fe)](#签到与插件选项)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>MYCF711/magpie-qwenwork-affiliate</code> 0.5.1，吸收 <code>Johorion/magpie-qwenwork-affiliate</code> 0.6.0–0.6.2 修复 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
+<sub>非官方 · 独立分支 · 基于 MYCF711/magpie-qwenwork-affiliate 0.5.1 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
 
 </div>
 
